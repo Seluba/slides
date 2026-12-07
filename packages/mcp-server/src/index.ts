@@ -45,16 +45,40 @@ async function main() {
 		comments,
 	});
 	const transport = new StdioServerTransport();
-	const shutdown = async () => {
+
+	let shuttingDown = false;
+	const shutdown = async (opts: { drainStdout?: boolean } = {}) => {
+		if (shuttingDown) return;
+		shuttingDown = true;
 		dispose();
 		watcher.stop();
-		await closeSharedRenderer();
+		if (opts.drainStdout) {
+			// Allow any final JSON-RPC response triggered by the last stdin chunk to flush cleanly.
+			await new Promise<void>((r) => setImmediate(r));
+			if (process.stdout.writableNeedDrain) {
+				await new Promise<void>((r) => process.stdout.once("drain", r));
+			}
+		}
+		await closeSharedRenderer().catch(() => undefined);
 		await server.close().catch(() => undefined);
 		process.exit(0);
 	};
-	process.on("SIGINT", shutdown);
-	process.on("SIGTERM", shutdown);
+
+	process.once("SIGINT", () => void shutdown());
+	process.once("SIGTERM", () => void shutdown());
+
 	await server.connect(transport);
+
+	const prevOnClose = transport.onclose;
+	transport.onclose = () => {
+		prevOnClose?.();
+		void shutdown({ drainStdout: true });
+	};
+	process.stdin.once("end", () => void shutdown({ drainStdout: true }));
+	process.stdin.once("close", () => void shutdown({ drainStdout: true }));
+	if (process.stdin.readableEnded || process.stdin.destroyed) {
+		void shutdown({ drainStdout: true });
+	}
 }
 
 main().catch((err) => {
