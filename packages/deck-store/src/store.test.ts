@@ -394,4 +394,22 @@ describe("DeckStore + L3 Services (BASE_LAYER §3–§8, §12, N3, N4, N8)", () 
 		const repFuture = events.replayAfter(deckId, e1.seq + 50);
 		expect(repFuture.reset).toBe(true);
 	});
+
+	it("resolves deck by slug, decks/<slug>, decks/<slug>/, or UUID and rejects invalid locators with NOT_FOUND", async () => {
+		const created = await store.createDeck({ title: "Talk", slug: "talk" });
+		const id = created.doc.id;
+
+		expect(await store.resolveDeckSlug("talk")).toBe("talk");
+		expect(await store.resolveDeckSlug("decks/talk")).toBe("talk");
+		expect(await store.resolveDeckSlug("decks/talk/")).toBe("talk");
+		expect(await store.resolveDeckSlug(`  decks/talk/  `)).toBe("talk");
+		expect(await store.resolveDeckSlug(id)).toBe("talk");
+
+		for (const bad of ["decks/", "decks/nope", "other/talk", "decks/../decks/talk"]) {
+			await expect(store.resolveDeckSlug(bad)).rejects.toMatchObject({
+				code: "NOT_FOUND",
+				message: `Deck "${bad}" not found`,
+			});
+		}
+	});
 });

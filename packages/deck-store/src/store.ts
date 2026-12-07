@@ -142,19 +142,26 @@ export class DeckStore {
 		return join(this.deckDir(slug), ".history");
 	}
 
-	/** Resolves either a deck folder slug or a deck UUID v4 to its folder slug. */
+	/**
+	 * Resolves a deck UUID, folder slug, or `decks/<slug>` locator (with optional trailing `/`)
+	 * to its folder slug (BASE_LAYER §2).
+	 */
 	async resolveDeckSlug(idOrSlug: string): Promise<string> {
-		if (SLUG_RE.test(idOrSlug)) {
-			const manifestPath = join(this.decksDir, idOrSlug, "deck.json");
+		let candidate = idOrSlug.trim();
+		if (candidate.startsWith("decks/")) candidate = candidate.slice("decks/".length);
+		if (candidate.endsWith("/")) candidate = candidate.slice(0, -1);
+
+		if (SLUG_RE.test(candidate)) {
+			const manifestPath = join(this.decksDir, candidate, "deck.json");
 			try {
 				await stat(manifestPath);
-				return idOrSlug;
+				return candidate;
 			} catch {
 				// Might be a UUID whose lowercase string also matched SLUG_RE; fall through to scan
 			}
 		}
-		if (UUID_RE.test(idOrSlug)) {
-			const target = idOrSlug.toLowerCase();
+		if (UUID_RE.test(candidate)) {
+			const target = candidate.toLowerCase();
 			try {
 				const entries = await readdir(this.decksDir, { withFileTypes: true });
 				for (const entry of entries) {
