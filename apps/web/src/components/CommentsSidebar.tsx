@@ -3,10 +3,10 @@ import {
 	AlertTriangle,
 	Check,
 	Copy,
+	CornerDownLeft,
 	MessageSquare,
 	Pencil,
 	RotateCcw,
-	Send,
 	Trash2,
 } from "lucide-react";
 import { useState } from "react";
@@ -23,10 +23,8 @@ export function CommentsSidebar({
 	onEdit,
 	onResolve,
 	onDelete,
-	onResendOne,
 	onCopyOne,
-	onSendSlide,
-	onSendAll,
+	onCopySlide,
 	onCopyAll,
 	onStartCommentMode,
 }: {
@@ -35,14 +33,12 @@ export function CommentsSidebar({
 	comments: CommentThreadView[];
 	openCommentId: string | null;
 	onJumpToComment: (thread: CommentThreadView) => void;
-	onReply: (id: string, body: string, sendToAgent: boolean) => Promise<void>;
+	onReply: (id: string, body: string, copyToClipboard: boolean) => Promise<void>;
 	onEdit: (id: string, body: string, commentVersion: number) => Promise<void>;
 	onResolve: (id: string, resolved: boolean) => Promise<void>;
 	onDelete: (id: string) => Promise<void>;
-	onResendOne: (id: string) => Promise<void>;
 	onCopyOne: (id: string) => Promise<void>;
-	onSendSlide: () => Promise<void>;
-	onSendAll: () => Promise<void>;
+	onCopySlide: () => Promise<void>;
 	onCopyAll: () => Promise<void>;
 	onStartCommentMode: () => void;
 }) {
@@ -116,7 +112,7 @@ export function CommentsSidebar({
 							<kbd className="rounded border border-border bg-surface-2 px-1 py-0.5 font-mono text-[10px]">
 								C
 							</kbd>{" "}
-							to click an element, drop a pin, or drag a region. Press Enter in the composer to post and copy the prompt for your agent.
+							to click an element, drop a pin, or drag a region. Press Enter in the composer to save and copy the prompt to paste into your coding agent.
 						</p>
 						<button
 							type="button"
@@ -140,45 +136,33 @@ export function CommentsSidebar({
 							onEdit={onEdit}
 							onResolve={onResolve}
 							onDelete={onDelete}
-							onResend={() => onResendOne(t.id)}
 							onCopy={() => onCopyOne(t.id)}
 						/>
 					))
 				)}
 			</div>
 
-			{/* Sticky Hand-off Footer (§16.9 & §13.1: Send all N + Copy button, no ⌘⇧C) */}
+			{/* Sticky Clipboard Hand-off Footer (no ⌘⇧C shortcut; collides with DevTools) */}
 			<div className="space-y-1.5 border-t border-border bg-surface-2/60 p-2.5">
 				{sendableOnSlide.length > 0 && sendableAll.length > sendableOnSlide.length ? (
 					<button
 						type="button"
-						onClick={() => void onSendSlide()}
+						onClick={() => void onCopySlide()}
 						className="flex w-full items-center justify-center gap-1.5 rounded-md border border-border-strong bg-background px-3 py-1.5 text-xs font-medium text-foreground hover:bg-surface-2"
 					>
-						<Send className="size-3.5" />
-						Send slide comments ({sendableOnSlide.length})
+						<Copy className="size-3.5" />
+						Copy slide comments ({sendableOnSlide.length})
 					</button>
 				) : null}
-				<div className="flex items-center gap-1.5">
-					<button
-						type="button"
-						disabled={sendableAll.length === 0}
-						onClick={() => void onSendAll()}
-						className="flex flex-1 items-center justify-center gap-1.5 rounded-md bg-primary px-3 py-2 text-xs font-medium text-primary-foreground shadow-sm transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
-					>
-						<Send className="size-3.5" />
-						Send all {sendableAll.length}
-					</button>
-					<button
-						type="button"
-						disabled={sendableAll.length === 0}
-						onClick={() => void onCopyAll()}
-						title="Copy formatted comments without recording a submission"
-						className="inline-flex items-center gap-1 rounded-md border border-border-strong bg-background px-2.5 py-2 text-xs font-medium text-foreground hover:bg-surface-2 disabled:cursor-not-allowed disabled:opacity-40"
-					>
-						<Copy className="size-3.5" /> Copy
-					</button>
-				</div>
+				<button
+					type="button"
+					disabled={sendableAll.length === 0}
+					onClick={() => void onCopyAll()}
+					className="flex w-full items-center justify-center gap-1.5 rounded-md bg-primary px-3 py-2 text-xs font-medium text-primary-foreground shadow-sm transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
+				>
+					<Copy className="size-3.5" />
+					Copy all open ({sendableAll.length})
+				</button>
 			</div>
 		</aside>
 	);
@@ -195,7 +179,6 @@ function CommentCard({
 	onEdit,
 	onResolve,
 	onDelete,
-	onResend,
 	onCopy,
 }: {
 	index: number;
@@ -204,11 +187,10 @@ function CommentCard({
 	active: boolean;
 	showSlideBadge: boolean;
 	onJump: () => void;
-	onReply: (id: string, body: string, sendToAgent: boolean) => Promise<void>;
+	onReply: (id: string, body: string, copyToClipboard: boolean) => Promise<void>;
 	onEdit: (id: string, body: string, commentVersion: number) => Promise<void>;
 	onResolve: (id: string, resolved: boolean) => Promise<void>;
 	onDelete: (id: string) => Promise<void>;
-	onResend: () => Promise<void>;
 	onCopy: () => Promise<void>;
 }) {
 	const [reply, setReply] = useState("");
@@ -277,7 +259,7 @@ function CommentCard({
 				</button>
 				{thread.orphaned ? (
 					<span
-						title="Target slide or element no longer exists; cannot be sent"
+						title="Target slide or element no longer exists"
 						className="inline-flex shrink-0 items-center gap-0.5 rounded bg-warning-subtle px-1 py-0.5 font-mono text-[9px] font-semibold text-warning uppercase"
 					>
 						<AlertTriangle className="size-2.5" /> orphan
@@ -285,7 +267,7 @@ function CommentCard({
 				) : null}
 				{thread.sent ? (
 					<span className="shrink-0 rounded bg-brand-subtle px-1 py-0.5 font-mono text-[9px] font-semibold text-brand uppercase">
-						sent
+						copied
 					</span>
 				) : null}
 				{thread.answered ? (
@@ -366,7 +348,7 @@ function CommentCard({
 					placeholder={
 						thread.state === "resolved"
 							? "Reply to reopen…"
-							: "Reply (Enter sends & copies)…"
+							: "Add reply (Enter saves & copies)…"
 					}
 					className="min-w-0 flex-1 rounded border border-input bg-surface-2 px-2 py-1 text-xs text-foreground placeholder:text-muted-foreground focus:border-brand focus:outline-none"
 				/>
@@ -377,7 +359,7 @@ function CommentCard({
 						className="rounded bg-primary p-1.5 text-primary-foreground hover:opacity-90"
 						title="Reply & copy"
 					>
-						<Send className="size-3" />
+						<CornerDownLeft className="size-3" />
 					</button>
 				) : null}
 			</form>
@@ -386,16 +368,8 @@ function CommentCard({
 				<button
 					type="button"
 					disabled={thread.orphaned}
-					onClick={() => void onResend()}
-					className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium text-brand hover:bg-brand-subtle disabled:opacity-40"
-				>
-					<Send className="size-3" /> Resend
-				</button>
-				<button
-					type="button"
-					disabled={thread.orphaned}
 					onClick={() => void onCopy()}
-					className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-muted-foreground hover:bg-surface-2 hover:text-foreground disabled:opacity-40"
+					className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium text-brand hover:bg-brand-subtle disabled:opacity-40"
 				>
 					<Copy className="size-3" /> Copy
 				</button>

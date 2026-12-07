@@ -283,7 +283,7 @@ function DeckViewerPage() {
 	const copyWithFallback = useCallback(
 		async (text: string, successLabel: string) => {
 			if (!text) {
-				showToast("No sendable comments to copy");
+				showToast("No comments to copy");
 				return;
 			}
 			const ok = await copyToClipboard(text);
@@ -471,7 +471,7 @@ function DeckViewerPage() {
 		setCommentMode(false);
 		setSelection([]);
 		if (sendToAgent && res.handoff) {
-			await copyWithFallback(res.handoff, "Posted & copied comment prompt for agent");
+			await copyWithFallback(res.handoff, "Saved & copied comment prompt");
 		} else {
 			showToast("Comment saved");
 		}
@@ -514,7 +514,7 @@ function DeckViewerPage() {
 		await invalidateComments();
 	};
 
-	const handleResend = async (commentIds?: string[], slideId?: string) => {
+	const handleCopyHandoff = async (commentIds?: string[], slideId?: string) => {
 		const res = await client.submitComments({
 			deck: loaded.slug,
 			commentIds,
@@ -524,19 +524,6 @@ function DeckViewerPage() {
 		await invalidateComments();
 		await copyWithFallback(
 			res.handoff,
-			`Sent & copied ${res.count} comment${res.count === 1 ? "" : "s"} to clipboard`,
-		);
-	};
-
-	const handleCopyOnly = async (commentIds?: string[], slideId?: string) => {
-		const res = await client.formatComments({
-			deck: loaded.slug,
-			commentIds,
-			slideId,
-			state: commentIds ? "all" : "open",
-		});
-		await copyWithFallback(
-			res.text,
 			`Copied ${res.count} comment${res.count === 1 ? "" : "s"} to clipboard`,
 		);
 	};
@@ -788,8 +775,7 @@ function DeckViewerPage() {
 							onMoveComment={handleMoveComment}
 							onResolveComment={handleResolve}
 							onDeleteComment={handleDelete}
-							onResendComment={(id) => handleResend([id])}
-							onCopyComment={(id) => handleCopyOnly([id])}
+							onCopyComment={(id) => handleCopyHandoff([id])}
 							onCommentOnSelection={startCommentOnSelection}
 							onExitCommentMode={() => setCommentMode(false)}
 						/>
@@ -839,11 +825,9 @@ function DeckViewerPage() {
 						onEdit={handleEditComment}
 						onResolve={handleResolve}
 						onDelete={handleDelete}
-						onResendOne={(id) => handleResend([id])}
-						onCopyOne={(id) => handleCopyOnly([id])}
-						onSendSlide={() => handleResend(undefined, activeSlideId)}
-						onSendAll={() => handleResend()}
-						onCopyAll={() => handleCopyOnly()}
+						onCopyOne={(id) => handleCopyHandoff([id])}
+						onCopySlide={() => handleCopyHandoff(undefined, activeSlideId)}
+						onCopyAll={() => handleCopyHandoff()}
 						onStartCommentMode={() => setCommentMode(true)}
 					/>
 				) : null}

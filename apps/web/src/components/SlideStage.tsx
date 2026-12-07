@@ -9,7 +9,6 @@ import {
 	Check,
 	Copy,
 	MessageSquarePlus,
-	Send,
 	Trash2,
 	X,
 } from "lucide-react";
@@ -56,7 +55,6 @@ export function SlideStage({
 	onMoveComment,
 	onResolveComment,
 	onDeleteComment,
-	onResendComment,
 	onCopyComment,
 	onCommentOnSelection,
 	onExitCommentMode,
@@ -76,11 +74,10 @@ export function SlideStage({
 	draft: DraftComment | null;
 	onDraftChange: (draft: DraftComment | null) => void;
 	onSelectComment: (id: string | null) => void;
-	onCreateComment: (anchors: CommentAnchor[], body: string, sendToAgent: boolean) => Promise<void>;
+	onCreateComment: (anchors: CommentAnchor[], body: string, copyPrompt: boolean) => Promise<void>;
 	onMoveComment: (id: string, anchors: CommentAnchor[]) => Promise<void>;
 	onResolveComment: (id: string, resolved: boolean) => Promise<void>;
 	onDeleteComment: (id: string) => Promise<void>;
-	onResendComment: (id: string) => Promise<void>;
 	onCopyComment: (id: string) => Promise<void>;
 	onCommentOnSelection: () => void;
 	onExitCommentMode: () => void;
@@ -577,7 +574,7 @@ export function SlideStage({
 										</span>
 										{activeThread.sent ? (
 											<span className="rounded bg-brand-subtle px-1 py-0.5 font-mono text-[9px] font-semibold text-brand uppercase">
-												sent
+												copied
 											</span>
 										) : null}
 										{activeThread.answered ? (
@@ -618,16 +615,8 @@ export function SlideStage({
 									<button
 										type="button"
 										disabled={activeThread.orphaned}
-										onClick={() => void onResendComment(activeThread.id)}
-										className="inline-flex items-center gap-1 rounded px-2 py-1 text-xs font-medium text-brand hover:bg-brand-subtle disabled:opacity-40"
-									>
-										<Send className="size-3" /> Resend
-									</button>
-									<button
-										type="button"
-										disabled={activeThread.orphaned}
 										onClick={() => void onCopyComment(activeThread.id)}
-										className="inline-flex items-center gap-1 rounded px-2 py-1 text-xs text-foreground-2 hover:bg-surface-2 disabled:opacity-40"
+										className="inline-flex items-center gap-1 rounded px-2 py-1 text-xs font-medium text-brand hover:bg-brand-subtle disabled:opacity-40"
 									>
 										<Copy className="size-3" /> Copy
 									</button>
@@ -707,7 +696,7 @@ export function SlideStage({
 											onDraftChange(null);
 										}
 									}}
-									placeholder="Feedback for your agent… (Enter posts & copies, Shift+Enter newline)"
+									placeholder="Feedback for your agent… (Enter saves & copies, Shift+Enter newline)"
 									className="w-full resize-none rounded-md border border-input bg-surface-2 px-2.5 py-2 text-[13px] text-foreground placeholder:text-muted-foreground focus:border-brand focus:outline-none"
 								/>
 								<div className="mt-2 flex items-center justify-end gap-1.5">
@@ -731,7 +720,7 @@ export function SlideStage({
 										disabled={!draftBody.trim() || submitting}
 										className="inline-flex items-center gap-1 rounded-md bg-primary px-2.5 py-1 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-40"
 									>
-										<Send className="size-3" /> Post &amp; copy
+										<Copy className="size-3" /> Save &amp; copy
 									</button>
 								</div>
 							</form>
