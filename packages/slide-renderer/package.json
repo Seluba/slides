@@ -1,0 +1,29 @@
+{
+	"name": "@slides/slide-renderer",
+	"version": "0.1.0",
+	"private": true,
+	"type": "module",
+	"sideEffects": false,
+	"exports": {
+		".": "./src/index.ts"
+	},
+	"scripts": {
+		"typecheck": "tsc -p tsconfig.json --noEmit --pretty false",
+		"test": "vitest run"
+	},
+	"dependencies": {
+		"@shikijs/core": "4.5.0",
+		"@shikijs/engine-javascript": "4.5.0",
+		"@shikijs/langs": "4.5.0",
+		"@shikijs/themes": "4.5.0",
+		"@slides/deck-model": "workspace:*",
+		"lucide-react": "catalog:",
+		"react": "catalog:",
+		"react-dom": "catalog:"
+	},
+	"devDependencies": {
+		"@types/react": "catalog:",
+		"@types/react-dom": "catalog:",
+		"vitest": "catalog:"
+	}
+}

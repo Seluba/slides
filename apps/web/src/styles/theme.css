@@ -1,0 +1,179 @@
+@import "tailwindcss";
+
+@font-face {
+  font-family: "Paper Mono";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("/fonts/PaperMono-Regular.ttf") format("truetype");
+}
+@font-face {
+  font-family: "Paper Mono";
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+  src: url("/fonts/PaperMono-Medium.ttf") format("truetype");
+}
+@font-face {
+  font-family: "Paper Mono";
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+  src: url("/fonts/PaperMono-SemiBold.ttf") format("truetype");
+}
+
+:root,
+:root[data-theme="light"] {
+  color-scheme: light;
+
+  --background: #ffffff;
+  --surface-2: #f6f6f7;
+  --surface-3: #ededef;
+  --canvas: #ececee;
+  --popover: #ffffff;
+  --card: #ffffff;
+  --overlay: rgb(17 17 19 / 0.45);
+
+  --foreground: #111113;
+  --foreground-2: #45454c;
+  --muted-foreground: #74747c;
+  --faint: #a1a1aa;
+  --disabled: #c4c4ca;
+
+  --border: #e5e5e8;
+  --border-strong: #cfcfd4;
+  --input: #d6d6db;
+
+  --primary: #111113;
+  --primary-hover: #26262b;
+  --primary-foreground: #ffffff;
+
+  --accent: #2563eb;
+  --accent-hover: #1d4ed8;
+  --accent-foreground: #ffffff;
+  --accent-subtle: #eaf0fe;
+
+  --destructive: #dc2626;
+  --destructive-foreground: #ffffff;
+  --destructive-subtle: #fdeaea;
+  --success: #15803d;
+  --success-subtle: #e7f5ec;
+  --warning: #b45309;
+  --warning-subtle: #fdf1e1;
+
+  --ring: var(--accent);
+  --selection: rgb(37 99 235 / 0.18);
+
+  --shadow-sm: 0 1px 2px rgb(17 17 19 / 0.06);
+  --shadow-md: 0 4px 12px rgb(17 17 19 / 0.08), 0 1px 2px rgb(17 17 19 / 0.06);
+  --shadow-lg: 0 12px 32px rgb(17 17 19 / 0.14), 0 2px 4px rgb(17 17 19 / 0.06);
+  --slide-shadow: 0 1px 3px rgb(17 17 19 / 0.12), 0 8px 24px rgb(17 17 19 / 0.08);
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+
+  --background: #1a1a1c;
+  --surface-2: #242426;
+  --surface-3: #2d2d30;
+  --canvas: #111113;
+  --popover: #262628;
+  --card: #1a1a1c;
+  --overlay: rgb(0 0 0 / 0.65);
+
+  --foreground: #ebebee;
+  --foreground-2: #c4c4c7;
+  --muted-foreground: #a1a1a4;
+  --faint: #808082;
+  --disabled: #5d5d60;
+
+  --border: #323335;
+  --border-strong: #47474a;
+  --input: #3d3d3f;
+
+  --primary: #ebebee;
+  --primary-hover: #ffffff;
+  --primary-foreground: #1a1a1c;
+
+  --accent: #588ef6;
+  --accent-hover: #74a6ff;
+  --accent-foreground: #ffffff;
+  --accent-subtle: #1c293f;
+
+  --destructive: #f5605b;
+  --destructive-foreground: #ffffff;
+  --destructive-subtle: #3c201d;
+  --success: #47c86e;
+  --success-subtle: #1a2e1e;
+  --warning: #f4a437;
+  --warning-subtle: #362512;
+
+  --ring: var(--accent);
+  --selection: rgb(88 142 246 / 0.3);
+
+  --shadow-sm: 0 1px 2px rgb(0 0 0 / 0.4);
+  --shadow-md: 0 4px 12px rgb(0 0 0 / 0.5), 0 1px 2px rgb(0 0 0 / 0.4);
+  --shadow-lg: 0 12px 32px rgb(0 0 0 / 0.6), 0 2px 4px rgb(0 0 0 / 0.4);
+  --slide-shadow: 0 1px 3px rgb(0 0 0 / 0.6), 0 8px 24px rgb(0 0 0 / 0.5);
+}
+
+@theme inline {
+  --font-sans: "Inter Variable", Inter, system-ui, -apple-system, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
+  --font-display: "Paper Mono", "IBM Plex Mono", ui-monospace, monospace;
+
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-popover: var(--popover);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-surface-2: var(--surface-2);
+  --color-surface-3: var(--surface-3);
+  --color-canvas: var(--canvas);
+  --color-foreground-2: var(--foreground-2);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-faint: var(--faint);
+  --color-brand: var(--accent);
+  --color-brand-subtle: var(--accent-subtle);
+  --color-destructive: var(--destructive);
+  --color-destructive-subtle: var(--destructive-subtle);
+  --color-success: var(--success);
+  --color-success-subtle: var(--success-subtle);
+  --color-warning: var(--warning);
+  --color-warning-subtle: var(--warning-subtle);
+  --color-border: var(--border);
+  --color-border-strong: var(--border-strong);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+}
+
+@layer base {
+  * {
+    border-color: var(--border);
+  }
+  html,
+  body,
+  #root {
+    height: 100%;
+    margin: 0;
+  }
+  html {
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+  body {
+    background: var(--background);
+    color: var(--foreground);
+    font-family: var(--font-sans);
+    font-size: 13px;
+    line-height: 1.45;
+  }
+  ::selection {
+    background: var(--selection);
+  }
+  :focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
+}

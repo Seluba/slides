@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "threads": [
+    {
+      "id": "987e3a5a-379a-41ac-b493-4af06ea0659e",
+      "state": "open",
+      "anchor": {
+        "kind": "element",
+        "slideId": "10000000-0000-4000-8000-000000000004",
+        "elementId": "20000000-0000-4000-8000-000000000041",
+        "pin": {
+          "x": 0.72,
+          "y": 0.28
+        }
+      },
+      "body": "Try clicking Copy all open comments below (or press ⌘⇧C) to paste this formatted feedback straight into your coding agent!",
+      "replies": [],
+      "createdAt": "2026-12-07T14:33:40.688Z",
+      "updatedAt": "2026-12-07T14:33:40.688Z"
+    }
+  ]
+}

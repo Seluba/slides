@@ -1,0 +1,134 @@
+{
+  "schemaVersion": 1,
+  "id": "b042dc27-f936-4c76-9260-bfd74513ddfd",
+  "title": "Slides Template — Local HTML Decks",
+  "theme": {
+    "version": 1,
+    "name": "Paper",
+    "colors": {
+      "background": "#ffffff",
+      "surface": "#f4f4f5",
+      "foreground": "#111113",
+      "muted": "#6b6b76",
+      "accent": "#2563eb",
+      "accentForeground": "#ffffff",
+      "border": "#e4e4e7"
+    },
+    "fonts": {
+      "body": "inter",
+      "heading": "inter",
+      "mono": "ibm-plex-mono"
+    },
+    "roles": {
+      "h1": {
+        "font": {
+          "token": "heading",
+          "fallbackFontId": "inter"
+        },
+        "size": 96,
+        "weight": 600,
+        "lineHeight": 1.1,
+        "letterSpacing": -1
+      },
+      "h2": {
+        "font": {
+          "token": "heading",
+          "fallbackFontId": "inter"
+        },
+        "size": 64,
+        "weight": 600,
+        "lineHeight": 1.15,
+        "letterSpacing": -0.5
+      },
+      "h3": {
+        "font": {
+          "token": "heading",
+          "fallbackFontId": "inter"
+        },
+        "size": 44,
+        "weight": 600,
+        "lineHeight": 1.2,
+        "letterSpacing": 0
+      },
+      "body": {
+        "font": {
+          "token": "body",
+          "fallbackFontId": "inter"
+        },
+        "size": 32,
+        "weight": 400,
+        "lineHeight": 1.4,
+        "letterSpacing": 0
+      },
+      "caption": {
+        "font": {
+          "token": "mono",
+          "fallbackFontId": "ibm-plex-mono"
+        },
+        "size": 20,
+        "weight": 400,
+        "lineHeight": 1.4,
+        "letterSpacing": 0
+      }
+    },
+    "spacing": {
+      "padding": {
+        "top": 128,
+        "right": 128,
+        "bottom": 128,
+        "left": 128
+      },
+      "gap": 32
+    },
+    "background": {
+      "kind": "solid",
+      "color": {
+        "token": "background",
+        "fallback": "#ffffff"
+      }
+    }
+  },
+  "faces": [
+    {
+      "fontId": "inter",
+      "family": "Inter",
+      "assetHash": null
+    },
+    {
+      "fontId": "ibm-plex-mono",
+      "family": "IBM Plex Mono",
+      "assetHash": null
+    }
+  ],
+  "sections": [],
+  "slides": [
+    {
+      "id": "10000000-0000-4000-8000-000000000001",
+      "file": "01-cover.html",
+      "title": "Cover",
+      "status": "ready",
+      "skipped": false
+    },
+    {
+      "id": "10000000-0000-4000-8000-000000000002",
+      "file": "02-how-the-loop-works.html",
+      "title": "How the loop works",
+      "status": "ready",
+      "skipped": false
+    },
+    {
+      "id": "10000000-0000-4000-8000-000000000003",
+      "file": "03-code-animation-tools.html",
+      "title": "Code & animation tools",
+      "status": "ready",
+      "skipped": false
+    },
+    {
+      "id": "10000000-0000-4000-8000-000000000004",
+      "file": "04-charts-local-media.html",
+      "title": "Charts & local media",
+      "status": "ready",
+      "skipped": false
+    }
+  ]
+}

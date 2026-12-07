@@ -1,0 +1,29 @@
+{
+  "name": "Slides Template",
+  "build": {
+    "dockerfile": "Dockerfile",
+    "context": "."
+  },
+  "remoteUser": "node",
+  "forwardPorts": [4321],
+  "portsAttributes": {
+    "4321": {
+      "label": "Slides Viewer",
+      "onAutoForward": "openPreview"
+    }
+  },
+  "containerEnv": {
+    "PLAYWRIGHT_BROWSERS_PATH": "/opt/pw-browsers",
+    "HOST": "0.0.0.0",
+    "PORT": "4321"
+  },
+  "postCreateCommand": "pnpm install",
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "dbaeumer.vscode-eslint",
+        "bradlc.vscode-tailwindcss"
+      ]
+    }
+  }
+}

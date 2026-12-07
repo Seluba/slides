@@ -1,0 +1,23 @@
+packages:
+  - apps/*
+  - packages/*
+
+allowBuilds:
+  "@tailwindcss/oxide": true
+  esbuild: true
+  playwright: false
+
+catalog:
+  react: 19.3.0
+  react-dom: 19.3.0
+  "@types/react": 19.3.0
+  "@types/react-dom": 19.3.0
+  "@types/node": 24.19.1
+  lucide-react: 1.53.0
+  parse5: 8.0.1
+  playwright: 1.64.0
+  tsx: 4.23.15
+  typescript: 5.9.3
+  vite: 6.3.5
+  vitest: 3.2.4
+  zod: 4.6.5
