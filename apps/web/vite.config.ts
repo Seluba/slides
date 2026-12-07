@@ -1,42 +1,45 @@
-import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import tailwindcss from "@tailwindcss/vite";
-import react from "@vitejs/plugin-react";
+import { tanstackStart } from "@tanstack/react-start/plugin/vite";
+import viteReact from "@vitejs/plugin-react";
+import { nitro } from "nitro/vite";
 import { defineConfig } from "vite";
 
-const workspaceRoot = resolve(process.env.SLIDES_ROOT ?? resolve(__dirname, "../.."));
+const srcDir = fileURLToPath(new URL("./src", import.meta.url));
 
 export default defineConfig({
-	plugins: [
-		react(),
-		tailwindcss(),
-		{
-			name: "slides-local-api",
-			async configureServer(server) {
-				const mod = (await server.ssrLoadModule("/server/api.ts")) as {
-					createApiMiddleware: (root: string) => {
-						middleware: (
-							req: import("node:http").IncomingMessage,
-							res: import("node:http").ServerResponse,
-							next: (err?: unknown) => void,
-						) => void;
-						close: () => void;
-					};
-				};
-				const { middleware, close } = mod.createApiMiddleware(workspaceRoot);
-				server.middlewares.use(middleware);
-				server.httpServer?.once("close", () => {
-					close();
-				});
-			},
+	resolve: {
+		alias: {
+			"~": srcDir,
 		},
+	},
+	optimizeDeps: {
+		exclude: ["@napi-rs/canvas", "playwright", "@slides/deck-store", "@slides/mcp-server"],
+	},
+	ssr: {
+		external: [
+			"@napi-rs/canvas",
+			"playwright",
+			"playwright-core",
+			"isomorphic-dompurify",
+			"echarts",
+			"svgo",
+		],
+	},
+	plugins: [
+		tanstackStart(),
+		nitro({
+			preset: "node-server",
+			traceDeps: ["css-tree*", "isomorphic-dompurify*"],
+		}),
+		viteReact(),
+		tailwindcss(),
 	],
 	server: {
-		host: process.env.HOST ?? "0.0.0.0",
+		host: process.env.HOST ?? "127.0.0.1",
 		port: Number(process.env.PORT ?? 4321),
 		strictPort: false,
-	},
-	build: {
-		outDir: "dist",
-		emptyOutDir: true,
+		// Host allowlist + Origin validation are enforced on every route by `src/server/security.ts`.
+		allowedHosts: true,
 	},
 });

@@ -2,39 +2,49 @@
 
 # slides
 
-Local-first, git-friendly **HTML presentation template** built on `slider`'s 1920×1080 `slider-html/1` model — with an **MCP server**, **Agent Skill**, **visual comment pins with one-click copy to clipboard**, **structured animation & keyframe tools**, **local images & videos**, **fullscreen presenter**, and **PDF / PNG / standalone HTML exports**.
+Local-first, git-friendly **HTML presentation template** built on the shared 1920×1080 `slider-html/1` model and TanStack Start web stack — with an **MCP server (stdio + optional Streamable HTTP `/mcp`)**, **Agent Skill**, **visual comment pins with one-step hand-off**, **structured animation & keyframe tools**, **local images & videos**, **fullscreen presenter**, and **PDF / PNG / standalone HTML exports**.
 
 No auth. No database. No cloud storage. No upload flow. Every deck is plain files in `decks/<slug>/`.
 
 ## What's inside
 
 - **Local HTML decks (`decks/<slug>/`)**
-  - `deck.json` — deck title, theme preset/colors, bundled fonts, sections, and slide order
+  - `deck.json` — deck UUID, title, theme preset/colors, bundled fonts, sections, `thumbnailSlideId`, and slide order
   - `slides/01-*.html` — deterministic, git-diffable `slider-html/1` `<section>` files with `<aside>` speaker notes
-  - `assets/` — drop local images (`PNG`, `JPEG`, `WebP`, animated `GIF`, `SVG`) and videos (`MP4`, `WebM`) straight here
-  - `comments.json` — local review comments left in the viewer
-- **Local Web Viewer, Commenting & Presenter (`apps/web`)**
-  - Live-reloads automatically over SSE when your agent edits slides on disk
-  - **Comment Mode (`C`)**: hover-pick any element, drop a point pin, or drag a rectangle; captures the active animation step; pins are draggable
-  - **Copy to Clipboard**: copy a single comment, all comments on the current slide, or **Copy all open comments (`⌘⇧C`)** as structured, prompt-ready Markdown (with slide file path, `slideId`, element `data-id` or pixel bounds, and animation step)
-  - **Animation Preview**: step through builds, keyframe clips, and code highlight steps right on the stage
-  - **Fullscreen Presenter (`P`)**: keyboard navigation, WAAPI build & keyframe playback, slide transitions, speaker notes (`N`), laser pointer (`L`), blackout (`B`), timer, and HTTP Range-seeking video playback
-  - **Exports**: download **1920×1080 PDF**, **PNG**, or a **single-file standalone interactive HTML** presentation with embedded fonts, images, and working animations
+  - `assets/` — local images (`PNG`, `JPEG`, `WebP`, animated `GIF`, `SVG`) and videos (`MP4`, `WebM`)
+  - `comments.json` — v2 review threads (`anchors[]`, `submissions[]`, `commentVersion`, ISO 8601 timestamps)
+  - `.history/` (gitignored) — append-only `journal.jsonl` and snapshots powering session-grouped undo/redo
+  - `exports/` (gitignored) — PDF, PNG, and standalone HTML outputs
+- **Local Web Viewer, Commenting & Presenter (`apps/web` — TanStack Start on Vite + Nitro)**
+  - Live-reloads automatically over SSE (`/api/decks/$deck/events`) with `Last-Event-ID` / `?after=` replay and `reset` recovery
+  - **Viewer Selection & Comment Mode (`C`)**: click elements to select (`Shift`/`⌘`/`Ctrl`+click for multi-select, `C` to comment on selection), or enter Comment Mode to pin an element (model-frame 0..1 coordinates), drop a point pin, or drag a region (≥16×16 slide px)
+  - **Comment Hand-off**: `Enter` in a draft posts and copies a `[Slide comments]` hand-off prompt to your clipboard (recording a `clipboard` submission); `Shift+Enter` inserts a newline; **Save only** stores without sending; **Resend**, **Copy**, and **Send all N** buttons in the comments pane; derived **sent** and **answered** badges; only people resolve threads
+  - **Session-grouped Undo/Redo (`⌘/Ctrl+Z`, `⌘/Ctrl+Shift+Z`)**: reverts an uninterrupted stretch of agent commits in one step; rail highlights the last slide updated by an agent
+  - **Animation Preview & Fullscreen Presenter (`P` / `/decks/$deck/present`)**: WAAPI build & keyframe playback, transitions, speaker notes (`N`), laser pointer (`L`), blackout (`B`), fullscreen (`F`), timer, and HTTP Range-seeking video playback
 - **MCP Server (`packages/mcp-server`) & Agent Skill (`.agents/skills/slides/SKILL.md`, `.claude/skills/slides/SKILL.md`)**
-  - Works out of the box with Claude Code, Codex, Cursor, Antigravity, T3 Code, VS Code Copilot, and any stdio MCP client
-  - **Structured animation tools**: `slide_animate` (builds, 17 named keyframe recipes with stagger, raw property keyframe tracks for `opacity`/`x`/`y`/`scale`/`rotation`), `slide_render` (Chromium visual review + overflow diagnostics), and `slide_render_animation` (timestamped PNG contact-sheet storyboards from real Chromium WAAPI playback)
-  - **Data charts & vector art**: `chart_create` (2× Apache ECharts PNGs matched to deck theme & fonts) and `svg_create` (DOMPurify + SVGO sanitized vectors)
+  - Runs over **stdio** (`pnpm --silent mcp`) by default, and is also mounted as an optional **Streamable HTTP** endpoint at `/mcp` inside the web server
+  - Ships `guide-core.md` + slides workflow instructions in MCP `instructions`, plus MCP resources (`slides://view`, `slides://decks/{deck}/comments`, `slides://decks/{deck}/comments/{id}`), prompt `address_comments(deck)`, and `notifications/resources/updated`
 - **Dev Container & Local ready**
   - Pre-configured `.devcontainer/` with Node 24, pnpm, Playwright Chromium, and auto-forwarded port `4321`
 
+## Security model (local mode)
+
+`apps/web` runs in **local mode** with no authentication:
+
+- **Loopback by default**: binds to `127.0.0.1` (`HOST=127.0.0.1`, port `4321`) unless `HOST` is overridden (for example inside `.devcontainer/devcontainer.json`).
+- **Host allowlist & Origin checks on every route**: every HTTP route — HTML pages, server functions, SSE (`/api/decks/$deck/events`), asset bytes (`/api/decks/$deck/assets/$asset`), exports (`/api/decks/$deck/export`), and Streamable HTTP MCP (`/mcp`) — rejects unrecognized `Host` or `Origin` headers with `403`.
+  - Allowed by default: `localhost`, `127.0.0.1`, `[::1]`, and devcontainer/Codespaces forwarding hosts (`*.app.github.dev`, `*.preview.app.github.dev`, `*.githubpreview.dev`, `*.gitpod.io`).
+  - Add extra trusted hostnames or `*.suffix` patterns via `SLIDES_ALLOWED_HOSTS` (comma-separated).
+- **Local trust assumption**: because there is no login or token in local mode, **any local process on your machine (or anything able to reach your forwarded port with an allowed Host) can read and modify decks via the web API or `/mcp`**. Do not expose the server directly to an untrusted network.
+
 ## Quick start (Local)
 
-Requires **Node ≥ 22** and **pnpm**.
+Requires **Node ≥ 22** (Node 24 recommended) and **pnpm**.
 
 ```bash
 pnpm install
 pnpm playwright:install   # downloads Chromium for visual review & PDF/PNG exports
-pnpm dev                  # opens viewer at http://localhost:4321
+pnpm dev                  # opens viewer at http://127.0.0.1:4321
 ```
 
 ## Quick start (Dev Container)
@@ -48,15 +58,17 @@ pnpm dev                  # opens viewer at http://localhost:4321
 
 ## Connect your coding agent (MCP + Skill)
 
-This repo ships both:
+This repo ships:
 - **MCP config**: [`.mcp.json`](.mcp.json) (Claude Code / Cursor / T3 Code / Antigravity) and [`.vscode/mcp.json`](.vscode/mcp.json) (VS Code)
 - **Agent Skill**: [`.agents/skills/slides/SKILL.md`](.agents/skills/slides/SKILL.md) and [`.claude/skills/slides/SKILL.md`](.claude/skills/slides/SKILL.md)
 
-The MCP server runs over stdio via:
+The default stdio MCP server runs via:
 
 ```bash
 pnpm --silent mcp
 ```
+
+Or connect an HTTP-capable MCP client to `http://127.0.0.1:4321/mcp` while `pnpm dev` or `pnpm start` is running.
 
 ### Manual MCP registration examples
 
@@ -70,21 +82,24 @@ pnpm --silent mcp
   ```
 - **Cursor / Windsurf / Antigravity**: point your MCP config at `{ "command": "pnpm", "args": ["--silent", "mcp"] }` with working directory set to this repo (or set env `SLIDES_ROOT=/abs/path/to/repo`).
 
-## MCP Tools Reference
+## MCP Tools, Resources & Prompts
 
-| Category | Tools |
+| Category | Tools / Surfaces |
 | --- | --- |
-| **Decks & Outline** | `decks_list`, `deck_create`, `deck_get`, `deck_set_outline`, `theme_apply` |
-| **HTML Authoring** | `slides_read`, `slides_write`, `slide_patch`, `slides_remove`, `slides_reorder` |
-| **Animations** | `slide_animate` (`appear`, `disappear`, `preset`, `keyframes`, `clear`) |
-| **Visual Inspection** | `slide_render` (static or `afterStep`), `slide_render_animation` (timestamped WAAPI storyboard) |
-| **Local Media & Charts** | `assets_list`, `chart_create` (Apache ECharts 2× PNG), `svg_create` (sanitized SVG) |
-| **Comments** | `comments_list`, `comment_reply` |
-| **Exports & Docs** | `deck_export` (`pdf`, `png`, `png-all`, `html`), `slides_reference` |
+| **Decks & Outline** | `decks_list`, `deck_create`, `deck_get`, `deck_set_outline` (`baseRev`, `order` with `id`/`key`, `sections`, `thumbnailSlideId`) |
+| **HTML Authoring** | `slides_read` (1–3 `ids`), `slides_write` (1–3 existing slides, `format: "slider-html/1"`, `baseRev`), `slide_patch` (single slide `id`, `baseRev`), `slides_remove`, `slides_reorder` |
+| **Themes** | `themes_list`, `theme_get`, `theme_apply`, `theme_swap` (remaps slide colors) |
+| **Animations** | `slide_animate` (`id`, `baseRev`, `appear`/`disappear`/`preset`/`keyframes`/`clear`) |
+| **Visual Inspection** | `slide_render` (`baseRev`, 1–3 `ids`, static or `afterStep`), `slide_render_animation` (`baseRev`, `id`, timestamped WAAPI storyboard) |
+| **Local Media & Charts** | `assets_list`, `asset_import` (local `path` copy; `url` returns `UNAVAILABLE`), `chart_create` (Apache ECharts 2× PNG), `svg_create` (sanitized SVG) |
+| **Comments** | `comments_list`, `comment_reply` (requires `commentVersion`; only people resolve) |
+| **Exports & Docs** | `deck_export` (`pdf`, `png`, `png-all`, `html` → `decks/<slug>/exports/`), `slides_reference` |
+| **MCP Resources** | `slides://view` (active viewer context), `slides://decks/{deck}/comments`, `slides://decks/{deck}/comments/{id}` |
+| **MCP Prompt** | `address_comments(deck)` (records `mcp-prompt` submission and returns §7 hand-off text) |
 
 ## Local Images & Videos
 
-Drop files directly into `decks/<slug>/assets/` — no upload endpoint or cloud bucket needed:
+Drop files into `decks/<slug>/assets/` or copy them with `asset_import`:
 
 - **Images & animated GIFs**: `<img src="asset:photo.png" alt="..." style="position:absolute;left:128px;top:240px;width:960px;height:540px;object-fit:cover">`
 - **SVGs**: `<img src="asset:diagram.svg" data-svg data-view-box="0 0 240 240" alt="..." style="...">`
@@ -92,21 +107,21 @@ Drop files directly into `decks/<slug>/assets/` — no upload endpoint or cloud 
 
 ## CLI Exports
 
-Export from the viewer's **Export** menu, via the `deck_export` MCP tool, or directly from the terminal:
+Export from the viewer's **Export** menu, via `deck_export`, or directly from the terminal (writes under `decks/<slug>/exports/` by default):
 
 ```bash
-pnpm export demo --format pdf       # exports/demo/demo.pdf (1920×1080 pages)
-pnpm export demo --format png       # exports/demo/01-cover.png (--slide 2 for slide 2)
-pnpm export demo --format png-all   # exports/demo/01-*.png ...
-pnpm export demo --format html      # exports/demo/demo.html (single offline file + animations)
+pnpm export demo --format pdf       # decks/demo/exports/demo.pdf (1920×1080 pages)
+pnpm export demo --format png       # decks/demo/exports/01-cover.png (--slide 2 for slide 2)
+pnpm export demo --format png-all   # decks/demo/exports/01-*.png ...
+pnpm export demo --format html      # decks/demo/exports/demo.html (single offline file + animations)
 ```
 
 ## Scripts
 
 ```bash
-pnpm dev          # local viewer + API + SSE live reload (http://localhost:4321)
-pnpm build        # build production web bundle
-pnpm start        # serve built web bundle + API
+pnpm dev          # TanStack Start dev server + SSE + /mcp (http://127.0.0.1:4321)
+pnpm build        # production Vite + Nitro build (.output/server/index.mjs)
+pnpm start        # run built Nitro server
 pnpm mcp          # start stdio MCP server
 pnpm typecheck    # TypeScript check across all packages and web app
 pnpm test         # run unit & integration tests across all packages

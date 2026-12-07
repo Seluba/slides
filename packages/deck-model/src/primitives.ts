@@ -35,19 +35,48 @@ export const uuid = z.uuid();
 export type UUID = z.infer<typeof uuid>;
 
 /**
- * Local asset reference: either a UUID or a safe relative path inside a deck's `assets/`
- * folder (e.g. `hero.png`, `charts/q3.png`, `clips/demo.mp4`). Path traversal (`..`),
- * leading slashes, backslashes, and whitespace are rejected.
+ * A safe relative path under a deck's `assets/` folder (BASE_LAYER §1): starts and ends with
+ * an alphanumeric, at most 200 characters of `[A-Za-z0-9._/-]`, no `..` or `//` segments, and
+ * a media extension from {@link ASSET_PATH_EXTENSIONS}. Case is preserved.
  */
-export const LOCAL_ASSET_ID = /^[a-zA-Z0-9](?:[a-zA-Z0-9._/-]{0,198}[a-zA-Z0-9])?$/;
-export const isValidAssetId = (s: string) =>
-	LOCAL_ASSET_ID.test(s) && !s.includes("..") && !s.includes("//");
-export const assetId = z
-	.string()
-	.min(1)
-	.max(200)
-	.refine(isValidAssetId, "expected a local asset path (e.g. hero.png) or UUID");
-export type AssetId = z.infer<typeof assetId>;
+export const ASSET_PATH = /^[a-zA-Z0-9](?:[a-zA-Z0-9._/-]{0,198}[a-zA-Z0-9])?$/;
+export const ASSET_PATH_EXTENSIONS = [
+	"png",
+	"jpg",
+	"jpeg",
+	"webp",
+	"gif",
+	"svg",
+	"mp4",
+	"webm",
+	"mov",
+] as const;
+const ASSET_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** True when `ref` is a canonical asset UUID (the only form Slider's own store issues). */
+export const isAssetUuid = (ref: string): boolean => ASSET_UUID.test(ref);
+
+/** True when `ref` is a safe relative asset path as defined by {@link ASSET_PATH}. */
+export function isAssetPath(ref: string): boolean {
+	if (!ASSET_PATH.test(ref) || ref.includes("..") || ref.includes("//")) return false;
+	const ext = ref.slice(ref.lastIndexOf(".") + 1).toLowerCase();
+	return ref.includes(".") && (ASSET_PATH_EXTENSIONS as readonly string[]).includes(ext);
+}
+
+/**
+ * What an `assetId` field holds: an asset UUID, or (for local file-based decks) a safe
+ * relative path under `assets/`. Slider's store only ever issues UUIDs and refuses paths at
+ * its write boundary (`ASSET_REF_UUID_ONLY`); the model and `slider-html/1` accept both so
+ * all three implementations of the format agree.
+ */
+export const assetRef = z.string().refine((ref) => isAssetUuid(ref) || isAssetPath(ref), {
+	message: "asset refs are a UUID or a safe relative path under assets/",
+	params: { code: "INVALID_ASSET_REF" },
+});
+export type AssetRefId = z.infer<typeof assetRef>;
+
+/** The VALIDATION message Slider answers when a write carries a path-form asset ref. */
+export const ASSET_REF_UUID_ONLY = "asset refs must be asset:<uuid> here";
 
 /** Canonical lowercase #rrggbb or #rrggbbaa. */
 export const color = z

@@ -11,11 +11,12 @@ import {
 import {
 	BOUNDS,
 	type Insets,
-	isValidAssetId,
 	type Layout,
 	type Placement,
 	type Style,
 	type Typography,
+	isAssetPath,
+	isAssetUuid,
 	style as styleSchema,
 } from "../../primitives";
 import { type Declaration, parseBoxShorthand, parseDeclarations } from "../css";
@@ -55,16 +56,17 @@ type ParentLayout = "free" | "flow" | "flex" | "grid";
 
 type ConnectorElement = Extract<Element, { type: "connector" }>;
 
-/** `asset:<path-or-uuid>` as `img src` and `x-video data-source` carry it. */
-const ASSET_PREFIX = "asset:";
-const YOUTUBE_PREFIX = "youtube:";
-
-function parseAssetRef(raw: string): string | null {
-	if (!raw.startsWith(ASSET_PREFIX)) return null;
-	const ref = raw.slice(ASSET_PREFIX.length);
-	if (!isValidAssetId(ref)) return null;
-	return UUID.test(ref) ? ref.toLowerCase() : ref;
+/**
+ * `asset:<ref>` as `img src` and `x-video data-source` carry it (BASE_LAYER §1): an asset UUID
+ * (stored lowercase) or a safe relative path under `assets/` (case preserved). Null otherwise.
+ */
+function assetRefOf(raw: string): string | null {
+	if (!raw.startsWith("asset:")) return null;
+	const ref = raw.slice("asset:".length);
+	if (isAssetUuid(ref)) return ref.toLowerCase();
+	return isAssetPath(ref) ? ref : null;
 }
+const YOUTUBE_PREFIX = "youtube:";
 
 /** Parses one element node (recursively for containers and groups) into `s.elements`. */
 export function parseElementNode(
@@ -159,17 +161,16 @@ export function parseElementNode(
 		case "img": {
 			checkAttrs(node, ALLOWED_ATTRS.img, path);
 			const src = attr(node, "src") ?? "";
-			const parsedAssetId = parseAssetRef(src);
-			if (!parsedAssetId)
+			const assetId = assetRefOf(src);
+			if (!assetId)
 				throw fail(
 					"INVALID_VALUE",
 					`${path}@src`,
-					`img src must be asset:<filename-or-uuid> (received "${src.slice(0, 60)}")`,
+					`img src must be asset:<uuid> or asset:<path under assets/> (received "${src.slice(0, 60)}")`,
 					{
-						suggestion: "place the file in the deck's assets/ folder and reference it as asset:<filename>",
+						suggestion: "upload the image first or use an existing asset id",
 					},
 				);
-			const assetId = parsedAssetId;
 			const alt = attr(node, "alt") ?? "";
 			const common = parseCommon(s, node, path, decls, parentLayout, {
 				typography: false,
@@ -197,17 +198,17 @@ export function parseElementNode(
 			if (node.childNodes.some((c) => isElement(c) || (isText(c) && c.value.trim())))
 				throw fail("UNSUPPORTED", path, "<x-video> must be empty");
 			const raw = attr(node, "data-source") ?? "";
-			const localAsset = parseAssetRef(raw);
+			const upload = assetRefOf(raw);
 			const videoId = raw.startsWith(YOUTUBE_PREFIX) ? raw.slice(YOUTUBE_PREFIX.length) : "";
 			const youtube = YOUTUBE_VIDEO_ID.test(videoId);
-			if (!localAsset && !youtube)
+			if (!upload && !youtube)
 				throw fail(
 					"INVALID_VALUE",
 					`${path}@data-source`,
-					`x-video data-source must be asset:<filename-or-uuid> or youtube:<11-character id> (received "${raw.slice(0, 60)}")`,
+					`x-video data-source must be asset:<uuid>, asset:<path under assets/> or youtube:<11-character id> (received "${raw.slice(0, 60)}")`,
 					{
 						suggestion:
-							"place the video in the deck's assets/ folder as asset:<filename>, or pass only the YouTube video id",
+							"upload the video first, or pass only the YouTube video id, not a URL",
 					},
 				);
 			const common = parseCommon(s, node, path, decls, parentLayout, {
@@ -218,9 +219,7 @@ export function parseElementNode(
 				...common.base,
 				id,
 				type: "video",
-				source: localAsset
-					? { kind: "upload", assetId: localAsset }
-					: { kind: "youtube", videoId },
+				source: upload ? { kind: "upload", assetId: upload } : { kind: "youtube", videoId },
 				fit: common.objectFit ?? "contain",
 				alt: attr(node, "alt") ?? "",
 			});

@@ -1,13 +1,14 @@
 {
 	"name": "@slides/web",
-	"version": "0.1.0",
+	"version": "0.2.0",
 	"private": true,
 	"type": "module",
 	"scripts": {
-		"dev": "vite",
-		"build": "vite build",
-		"start": "tsx --tsconfig ../../tsconfig.json server/index.ts",
-		"typecheck": "tsc -p tsconfig.json --noEmit --pretty false"
+		"dev": "vite dev",
+		"build": "NODE_ENV=production vite build",
+		"start": "NODE_ENV=production HOST=${HOST:-127.0.0.1} PORT=${PORT:-4321} node .output/server/index.mjs",
+		"typecheck": "tsc -p tsconfig.json --noEmit --pretty false",
+		"test": "vitest run --passWithNoTests"
 	},
 	"dependencies": {
 		"@fontsource-variable/geist": "5.3.0",
@@ -15,22 +16,35 @@
 		"@fontsource-variable/ibm-plex-sans": "5.3.0",
 		"@fontsource-variable/inter": "5.3.0",
 		"@fontsource/ibm-plex-mono": "5.3.0",
+		"@napi-rs/canvas": "1.0.10",
 		"@slides/deck-model": "workspace:*",
 		"@slides/deck-store": "workspace:*",
+		"@slides/mcp-server": "workspace:*",
 		"@slides/slide-renderer": "workspace:*",
+		"@tanstack/react-query": "5.104.1",
+		"@tanstack/react-router": "1.170.41",
+		"@tanstack/react-router-ssr-query": "1.167.3",
+		"@tanstack/react-start": "1.168.60",
+		"echarts": "6.0.0",
+		"isomorphic-dompurify": "4.5.0",
 		"lucide-react": "catalog:",
+		"nitro": "3.0.260903-beta",
+		"playwright": "catalog:",
+		"radix-ui": "1.7.0",
 		"react": "catalog:",
 		"react-dom": "catalog:",
+		"svgo": "4.1.0",
 		"zod": "catalog:"
 	},
 	"devDependencies": {
-		"@tailwindcss/vite": "4.1.11",
+		"@tailwindcss/vite": "4.3.3",
 		"@types/node": "catalog:",
 		"@types/react": "catalog:",
 		"@types/react-dom": "catalog:",
-		"@vitejs/plugin-react": "4.5.2",
-		"tailwindcss": "4.1.11",
+		"@vitejs/plugin-react": "6.1.2",
+		"tailwindcss": "4.3.3",
 		"tsx": "catalog:",
-		"vite": "catalog:"
+		"vite": "catalog:",
+		"vitest": "catalog:"
 	}
 }

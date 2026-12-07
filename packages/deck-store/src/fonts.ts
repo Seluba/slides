@@ -1,9 +1,38 @@
 import { BUNDLED_FONTS } from "@slides/deck-model";
+import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const require = createRequire(import.meta.url);
+
+function resolvePaperMono(name: string): string {
+	const filename = `PaperMono-${name}.ttf`;
+	const candidates: string[] = [];
+	try {
+		candidates.push(fileURLToPath(new URL(`../fonts/${filename}`, import.meta.url)));
+	} catch {
+		// ignore
+	}
+	if (process.env.SLIDES_ROOT) {
+		const root = resolve(process.env.SLIDES_ROOT);
+		candidates.push(join(root, "packages/deck-store/fonts", filename));
+		candidates.push(join(root, "apps/web/public/fonts", filename));
+	}
+	let dir = resolve(process.cwd());
+	for (let i = 0; i < 6; i++) {
+		candidates.push(join(dir, "packages/deck-store/fonts", filename));
+		candidates.push(join(dir, "apps/web/public/fonts", filename));
+		const parent = dirname(dir);
+		if (parent === dir) break;
+		dir = parent;
+	}
+	for (const p of candidates) {
+		if (existsSync(p)) return p;
+	}
+	return candidates[0] ?? filename;
+}
 
 export interface EmbeddedFont {
 	family: string;
@@ -34,7 +63,7 @@ export function bundledFonts(): EmbeddedFont[] {
 	const paper = (weight: string, name: string): FontFile => ({
 		weight,
 		style: "normal",
-		file: fileURLToPath(new URL(`../fonts/PaperMono-${name}.ttf`, import.meta.url)),
+		file: resolvePaperMono(name),
 		format: "truetype",
 	});
 	const files: Record<string, { files: FontFile[]; embedAliases?: true }> = {

@@ -1,7 +1,14 @@
 import { existsSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { closeSharedRenderer } from "@slides/deck-store";
+import {
+	CommentService,
+	DeckEventBus,
+	DeckService,
+	DeckStore,
+	DeckWatcher,
+	closeSharedRenderer,
+} from "@slides/deck-store";
 import { createSlidesMcpServer } from "./server";
 
 function findWorkspaceRoot(start: string): string {
@@ -21,9 +28,26 @@ async function main() {
 	const root = process.env.SLIDES_ROOT
 		? resolve(process.env.SLIDES_ROOT)
 		: findWorkspaceRoot(process.cwd());
-	const { server } = createSlidesMcpServer(root);
+	const store = new DeckStore(root);
+	const events = new DeckEventBus();
+	const watcher = new DeckWatcher(store, events);
+	const service = new DeckService(store, events, watcher);
+	const comments = new CommentService(store, events);
+	await watcher.prime().catch(() => {});
+	watcher.start();
+
+	const { server, dispose } = createSlidesMcpServer({
+		workspaceRoot: root,
+		store,
+		events,
+		watcher,
+		service,
+		comments,
+	});
 	const transport = new StdioServerTransport();
 	const shutdown = async () => {
+		dispose();
+		watcher.stop();
 		await closeSharedRenderer();
 		await server.close().catch(() => undefined);
 		process.exit(0);

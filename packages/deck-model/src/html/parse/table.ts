@@ -60,7 +60,31 @@ export function parseTable(
 			path,
 			`colgroup has ${widths.length} columns but rows have ${cols} cells`,
 		);
-	return { columnWidths: widths, rows };
+	return { columnWidths: normalizeColumnWidths(widths, `${path} > colgroup`), rows };
+}
+
+/**
+ * How far `<col>` percentages may miss 100% (as a fraction of 1). The serializer writes two
+ * decimals, so equal thirds come back as 33.33% × 3 = 99.99%; any equal split up to the column
+ * cap stays well inside this.
+ */
+export const COLUMN_WIDTH_TOLERANCE = 0.01;
+
+/**
+ * Column widths as stored: a sum within {@link COLUMN_WIDTH_TOLERANCE} of 1 is scaled to sum
+ * to exactly 1 (the document schema's invariant); anything further off is rejected. Widths that
+ * already sum to 1 are returned unchanged, so exact documents round-trip bit for bit.
+ */
+export function normalizeColumnWidths(widths: number[], path: string): number[] {
+	const sum = widths.reduce((a, b) => a + b, 0);
+	if (!Number.isFinite(sum) || Math.abs(sum - 1) > COLUMN_WIDTH_TOLERANCE)
+		throw fail(
+			"INVALID_VALUE",
+			path,
+			`column widths must sum to 100% (received ${Math.round(sum * 10000) / 100}%)`,
+		);
+	if (Math.abs(sum - 1) < 1e-9) return widths;
+	return widths.map((w) => w / sum);
 }
 
 function parseRow(s: ParserState, tr: PElement, path: string): TableRow {

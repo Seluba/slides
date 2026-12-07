@@ -1,7 +1,7 @@
 import { type DeckDocument, SLIDE_HEIGHT, SLIDE_WIDTH, slideMotion } from "@slides/deck-model";
-import type { CommentThread } from "@slides/deck-store";
 import { SlideView } from "@slides/slide-renderer";
-import { MessageSquare, Sparkles } from "lucide-react";
+import { Bot, MessageSquare, Sparkles } from "lucide-react";
+import type { CommentThreadView } from "~/lib/schemas";
 
 const THUMB_W = 160;
 const THUMB_H = (THUMB_W * SLIDE_HEIGHT) / SLIDE_WIDTH;
@@ -10,20 +10,25 @@ const SCALE = THUMB_W / SLIDE_WIDTH;
 export function SlideRail({
 	doc,
 	activeSlideId,
+	lastAgentSlideId,
 	comments,
 	assetUrl,
 	onSelectSlide,
 }: {
 	doc: DeckDocument;
 	activeSlideId: string;
-	comments: CommentThread[];
+	lastAgentSlideId?: string | null;
+	comments: CommentThreadView[];
 	assetUrl: (assetId: string) => string | null;
 	onSelectSlide: (slideId: string) => void;
 }) {
 	const openBySlide = new Map<string, number>();
 	for (const c of comments) {
 		if (c.state === "open") {
-			openBySlide.set(c.anchor.slideId, (openBySlide.get(c.anchor.slideId) ?? 0) + 1);
+			const slidesForThread = new Set(c.anchors.map((a) => a.slideId));
+			for (const sid of slidesForThread) {
+				openBySlide.set(sid, (openBySlide.get(sid) ?? 0) + 1);
+			}
 		}
 	}
 
@@ -35,6 +40,7 @@ export function SlideRail({
 				const active = slideId === activeSlideId;
 				const steps = slideMotion(slide).steps.length;
 				const commentCount = openBySlide.get(slideId) ?? 0;
+				const updatedByAgent = lastAgentSlideId === slideId;
 
 				return (
 					<button
@@ -64,6 +70,14 @@ export function SlideRail({
 							<span className="absolute bottom-1 left-1 rounded bg-black/65 px-1.5 py-0.5 font-mono text-[10px] font-medium text-white">
 								{idx + 1}
 							</span>
+							{updatedByAgent ? (
+								<span
+									title="Last slide updated by agent"
+									className="absolute bottom-1 right-1 inline-flex items-center gap-0.5 rounded bg-success px-1 py-0.5 font-mono text-[9px] font-semibold text-white"
+								>
+									<Bot className="size-2.5" />
+								</span>
+							) : null}
 							<div className="absolute top-1 right-1 flex items-center gap-1">
 								{steps > 0 ? (
 									<span

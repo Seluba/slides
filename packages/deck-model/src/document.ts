@@ -1,12 +1,12 @@
 import { z } from "zod";
 import { codeLanguage, codeStepList, codeTheme, lineRanges } from "./code";
 import {
-	assetId,
 	BOUNDS,
 	DECK_MODEL_SCHEMA_VERSION,
 	LIMITS,
 	SLIDE_HEIGHT,
 	SLIDE_WIDTH,
+	assetRef,
 	color,
 	fill,
 	fontChoice,
@@ -298,7 +298,7 @@ export const iconElement = z.strictObject({
 export const imageElement = z.strictObject({
 	...elementCommon.shape,
 	type: z.literal("image"),
-	assetId,
+	assetId: assetRef,
 	fit: z.enum(["contain", "cover"]),
 	focalPoint: point01,
 	alt: z.string().max(LIMITS.nameChars),
@@ -306,7 +306,7 @@ export const imageElement = z.strictObject({
 export const svgElement = z.strictObject({
 	...elementCommon.shape,
 	type: z.literal("svg"),
-	assetId,
+	assetId: assetRef,
 	viewBox: z.tuple([z.number(), z.number(), z.number().gt(0), z.number().gt(0)]),
 	alt: z.string().max(LIMITS.nameChars),
 });
@@ -314,11 +314,11 @@ export const svgElement = z.strictObject({
 export const YOUTUBE_VIDEO_ID = /^[A-Za-z0-9_-]{11}$/;
 
 /**
- * Where a video's bytes come from: a local asset file, or a YouTube video id (never a URL;
+ * Where a video's bytes come from: an uploaded asset, or a YouTube video id (never a URL;
  * renderers build the embed URL themselves).
  */
 export const videoSource = z.discriminatedUnion("kind", [
-	z.strictObject({ kind: z.literal("upload"), assetId }),
+	z.strictObject({ kind: z.literal("upload"), assetId: assetRef }),
 	z.strictObject({
 		kind: z.literal("youtube"),
 		videoId: z
@@ -438,7 +438,7 @@ export type ElementPayload<T extends Element = Element> = T extends unknown
 	: never;
 
 export const backgroundImage = z.strictObject({
-	assetId,
+	assetId: assetRef,
 	fit: z.enum(["contain", "cover"]),
 	focalPoint: point01,
 	opacity: num(0, 1),

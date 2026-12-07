@@ -1,10 +1,9 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
-import { extname, join, relative, resolve, sep } from "node:path";
+import { mkdir, readdir, readFile, rm, stat } from "node:fs/promises";
+import { basename, extname, join, relative, resolve, sep } from "node:path";
 import {
 	DECK_MODEL_SCHEMA_VERSION,
 	type DeckDocument,
-	type Element,
 	SLIDE_HEIGHT,
 	SLIDE_WIDTH,
 	type Slide,
@@ -12,23 +11,25 @@ import {
 	defaultTheme,
 	emptyDeck,
 	emptySlide,
-	isValidAssetId,
+	isAssetPath,
+	isAssetUuid,
 	parseDeckDocument,
 	parseSlideHtml,
 	serializeSlide,
 	slideAssetRefs,
 } from "@slides/deck-model";
 import { StoreError } from "./errors";
+import { atomicWriteFile, withDeckLock } from "./lock";
 import {
-	type CommentAnchor,
 	type CommentThread,
 	type DeckListEntry,
 	type DeckManifest,
 	type LoadedDeck,
 	type LocalAssetInfo,
 	SLUG_RE,
-	commentsFile,
+	commentsFileV2,
 	deckManifest,
+	parseCommentsFile,
 } from "./types";
 
 const ASSET_MIMES: Record<string, { mime: string; kind: "image" | "svg" | "video" }> = {
@@ -43,7 +44,16 @@ const ASSET_MIMES: Record<string, { mime: string; kind: "image" | "svg" | "video
 	".mov": { mime: "video/quicktime", kind: "video" },
 };
 
-export function mimeForFile(filename: string): { mime: string; kind: "image" | "svg" | "video" } | null {
+export function mimeForExt(filePath: string): string {
+	const ext = extname(filePath).toLowerCase();
+	return ASSET_MIMES[ext]?.mime ?? "application/octet-stream";
+}
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export function mimeForFile(
+	filename: string,
+): { mime: string; kind: "image" | "svg" | "video" } | null {
 	return ASSET_MIMES[extname(filename).toLowerCase()] ?? null;
 }
 
@@ -62,14 +72,27 @@ function slideFilename(index: number, title: string, id: string): string {
 	return `${num}-${base || id.slice(0, 8)}.html`;
 }
 
-function computeRev(manifestJson: string, slideHtmls: string[]): string {
+function sha16(parts: readonly string[]): string {
 	const h = createHash("sha256");
-	h.update(manifestJson);
-	for (const s of slideHtmls) {
+	for (const p of parts) {
+		h.update(p);
 		h.update("\0");
-		h.update(s);
 	}
 	return h.digest("hex").slice(0, 16);
+}
+
+function computeMetaHash(manifest: DeckManifest): string {
+	return sha16([
+		JSON.stringify({
+			id: manifest.id,
+			title: manifest.title,
+			theme: manifest.theme,
+			faces: manifest.faces,
+			sections: manifest.sections,
+			thumbnailSlideId: manifest.thumbnailSlideId ?? null,
+			slideOrder: manifest.slides.map((s) => s.id),
+		}),
+	]);
 }
 
 function readPngDimensions(buf: Buffer): { width: number; height: number } | undefined {
@@ -87,8 +110,12 @@ function readSvgViewBox(text: string): [number, number, number, number] | undefi
 }
 
 /**
- * Local filesystem deck store: every deck lives under `<decksDir>/<slug>/` with
- * `deck.json`, human-readable `slides/*.html`, local `assets/*`, and `comments.json`.
+ * Local filesystem deck store (BASE_LAYER §3, R23, N3, N4):
+ * - Every deck lives under `decks/<slug>/` with `deck.json`, `slides/NN-*.html`, `assets/`,
+ *   `comments.json` (v2, auto-migrating v1), gitignored `exports/`, `.history/`, `.lock`.
+ * - Deck argument accepts either folder slug OR deck UUID.
+ * - Writes use atomic temp-file+rename under exclusive-create `.lock`.
+ * - Unlisted `.html` files in `slides/` are never deleted and are reported as warnings.
  */
 export class DeckStore {
 	readonly decksDir: string;
@@ -105,6 +132,51 @@ export class DeckStore {
 
 	deckDir(slug: string): string {
 		return resolve(this.decksDir, this.assertSlug(slug));
+	}
+
+	exportsDir(slug: string): string {
+		return join(this.deckDir(slug), "exports");
+	}
+
+	historyDir(slug: string): string {
+		return join(this.deckDir(slug), ".history");
+	}
+
+	/** Resolves either a deck folder slug or a deck UUID v4 to its folder slug. */
+	async resolveDeckSlug(idOrSlug: string): Promise<string> {
+		if (SLUG_RE.test(idOrSlug)) {
+			const manifestPath = join(this.decksDir, idOrSlug, "deck.json");
+			try {
+				await stat(manifestPath);
+				return idOrSlug;
+			} catch {
+				// Might be a UUID whose lowercase string also matched SLUG_RE; fall through to scan
+			}
+		}
+		if (UUID_RE.test(idOrSlug)) {
+			const target = idOrSlug.toLowerCase();
+			try {
+				const entries = await readdir(this.decksDir, { withFileTypes: true });
+				for (const entry of entries) {
+					if (!entry.isDirectory() || !SLUG_RE.test(entry.name)) continue;
+					try {
+						const raw = await readFile(join(this.decksDir, entry.name, "deck.json"), "utf8");
+						const parsed = JSON.parse(raw) as { id?: string };
+						if (parsed.id?.toLowerCase() === target) return entry.name;
+					} catch {
+						// ignore invalid folder
+					}
+				}
+			} catch {
+				// decksDir missing
+			}
+		}
+		throw new StoreError("NOT_FOUND", `Deck "${idOrSlug}" not found`);
+	}
+
+	async withLock<T>(idOrSlug: string, fn: (slug: string) => Promise<T>): Promise<T> {
+		const slug = await this.resolveDeckSlug(idOrSlug);
+		return withDeckLock(this.deckDir(slug), () => fn(slug));
 	}
 
 	async listDecks(): Promise<DeckListEntry[]> {
@@ -130,7 +202,7 @@ export class DeckStore {
 					updatedAt: info.mtime.toISOString(),
 				});
 			} catch {
-				// Skip incomplete or non-deck folders
+				// Skip incomplete folders
 			}
 		}
 		return results.sort((a, b) => a.slug.localeCompare(b.slug));
@@ -166,10 +238,15 @@ export class DeckStore {
 		}
 		await mkdir(join(dir, "slides"), { recursive: true });
 		await mkdir(join(dir, "assets"), { recursive: true });
-		return this.saveDeck(slug, doc);
+		return withDeckLock(dir, () => this.saveDeckUnlocked(slug, doc));
 	}
 
-	async loadDeck(slug: string): Promise<LoadedDeck> {
+	async loadDeck(idOrSlug: string): Promise<LoadedDeck> {
+		const slug = await this.resolveDeckSlug(idOrSlug);
+		return this.loadDeckBySlug(slug);
+	}
+
+	async loadDeckBySlug(slug: string): Promise<LoadedDeck> {
 		const dir = this.deckDir(slug);
 		const manifestPath = join(dir, "deck.json");
 		let rawManifest: string;
@@ -187,17 +264,22 @@ export class DeckStore {
 			height: SLIDE_HEIGHT,
 			theme: manifest.theme,
 			faces: manifest.faces,
-			thumbnailSlideId: manifest.slides[0]?.id ?? null,
+			thumbnailSlideId: manifest.thumbnailSlideId ?? null,
 			slideOrder: manifest.slides.map((s) => s.id),
 			slides: {},
 			sections: manifest.sections,
 		};
+		const slidesDir = resolve(dir, "slides");
 		const slideFiles: Record<string, string> = {};
+		const slideHashes: Record<string, string> = {};
 		const rawHtmls: string[] = [];
+		const listedFiles = new Set<string>();
+
 		for (const entry of manifest.slides) {
-			const slidePath = resolve(dir, "slides", entry.file);
-			if (!slidePath.startsWith(resolve(dir, "slides") + sep))
+			const slidePath = resolve(slidesDir, entry.file);
+			if (!slidePath.startsWith(slidesDir + sep))
 				throw new StoreError("VALIDATION", `Invalid slide file path "${entry.file}"`);
+			listedFiles.add(entry.file);
 			let html: string;
 			try {
 				html = await readFile(slidePath, "utf8");
@@ -208,6 +290,12 @@ export class DeckStore {
 				);
 			}
 			rawHtmls.push(html);
+			slideHashes[entry.id] = sha16([
+				entry.title,
+				entry.status,
+				String(entry.skipped),
+				html,
+			]);
 			const parsed = parseSlideHtml(html, {
 				doc: baseDoc,
 				slideId: entry.id,
@@ -218,6 +306,14 @@ export class DeckStore {
 					"VALIDATION",
 					`Failed to parse ${entry.file}: ${parsed.diagnostics.map((d) => d.message).join("; ")}`,
 					{ file: entry.file, diagnostics: parsed.diagnostics },
+					{
+						errors: parsed.diagnostics.map((d) => ({
+							message: d.message,
+							path: d.path,
+							code: d.code,
+							slideId: entry.id,
+						})),
+					},
 				);
 			}
 			const slide: Slide = {
@@ -225,24 +321,52 @@ export class DeckStore {
 				title: entry.title,
 				status: entry.status,
 				skipped: entry.skipped,
+				sources: [],
 			};
 			baseDoc.slides[entry.id] = slide;
 			slideFiles[entry.id] = entry.file;
 		}
+
+		// BASE_LAYER §3: report unlisted .html files in slides/ as warnings, never delete them.
+		const warnings: string[] = [];
+		try {
+			const diskFiles = await readdir(slidesDir);
+			for (const f of diskFiles.sort()) {
+				if (f.endsWith(".html") && !listedFiles.has(f)) {
+					warnings.push(`Unlisted slide HTML file in slides/: ${f} (left untouched)`);
+				}
+			}
+		} catch {
+			// slidesDir missing
+		}
+
 		const validated = parseDeckDocument(baseDoc);
 		return {
 			slug,
 			dir,
-			rev: computeRev(rawManifest, rawHtmls),
+			rev: sha16([rawManifest, ...rawHtmls]),
 			doc: validated,
 			slideFiles,
+			slideHashes,
+			metaHash: computeMetaHash(manifest),
+			warnings,
 		};
 	}
 
 	async saveDeck(
+		idOrSlug: string,
+		doc: DeckDocument,
+		opts?: { preserveFiles?: Record<string, string>; ownedFiles?: Iterable<string> },
+	): Promise<LoadedDeck> {
+		const slug = await this.resolveDeckSlug(idOrSlug);
+		return withDeckLock(this.deckDir(slug), () => this.saveDeckUnlocked(slug, doc, opts));
+	}
+
+	/** Internal unlocked save (caller MUST hold `.lock` on `decks/<slug>`). */
+	async saveDeckUnlocked(
 		slug: string,
 		doc: DeckDocument,
-		opts?: { preserveFiles?: Record<string, string> },
+		opts?: { preserveFiles?: Record<string, string>; ownedFiles?: Iterable<string> },
 	): Promise<LoadedDeck> {
 		const validated = parseDeckDocument(doc);
 		const dir = this.deckDir(slug);
@@ -250,9 +374,25 @@ export class DeckStore {
 		await mkdir(slidesDir, { recursive: true });
 		await mkdir(join(dir, "assets"), { recursive: true });
 
+		// Determine files previously owned by the manifest so we ONLY remove old files we owned
+		// (when a slide is renamed or removed) and NEVER touch unlisted hand-made .html files.
+		const previouslyOwned = new Set<string>(opts?.ownedFiles ?? []);
+		if (previouslyOwned.size === 0) {
+			try {
+				const rawPrev = await readFile(join(dir, "deck.json"), "utf8");
+				const prev = deckManifest.safeParse(JSON.parse(rawPrev));
+				if (prev.success) {
+					for (const s of prev.data.slides) previouslyOwned.add(s.file);
+				}
+			} catch {
+				// New deck
+			}
+		}
+
 		const usedNames = new Set<string>();
 		const manifestSlides: DeckManifest["slides"] = [];
 		const slideFiles: Record<string, string> = {};
+		const slideHashes: Record<string, string> = {};
 		const htmls: string[] = [];
 
 		for (const [index, slideId] of validated.slideOrder.entries()) {
@@ -268,9 +408,15 @@ export class DeckStore {
 			}
 			usedNames.add(file);
 			const html = `${serializeSlide(slide, { doc: validated })}\n`;
-			await writeFile(join(slidesDir, file), html, "utf8");
+			await atomicWriteFile(join(slidesDir, file), html, "utf8");
 			htmls.push(html);
 			slideFiles[slideId] = file;
+			slideHashes[slideId] = sha16([
+				slide.title,
+				slide.status,
+				String(slide.skipped),
+				html,
+			]);
 			manifestSlides.push({
 				id: slideId,
 				file,
@@ -280,12 +426,24 @@ export class DeckStore {
 			});
 		}
 
-		// Clean up stale slide HTML files
-		const existing = await readdir(slidesDir);
-		for (const f of existing) {
-			if (f.endsWith(".html") && !usedNames.has(f)) {
-				await rm(join(slidesDir, f), { force: true });
+		// Delete ONLY old files previously owned by the manifest that are no longer referenced
+		for (const owned of previouslyOwned) {
+			if (!usedNames.has(owned)) {
+				await rm(join(slidesDir, owned), { force: true });
 			}
+		}
+
+		// Collect warnings for unlisted .html files still present
+		const warnings: string[] = [];
+		try {
+			const diskFiles = await readdir(slidesDir);
+			for (const f of diskFiles.sort()) {
+				if (f.endsWith(".html") && !usedNames.has(f)) {
+					warnings.push(`Unlisted slide HTML file in slides/: ${f} (left untouched)`);
+				}
+			}
+		} catch {
+			// ignore
 		}
 
 		const manifest: DeckManifest = {
@@ -295,21 +453,26 @@ export class DeckStore {
 			theme: validated.theme,
 			faces: validated.faces,
 			sections: validated.sections,
+			thumbnailSlideId: validated.thumbnailSlideId ?? null,
 			slides: manifestSlides,
 		};
 		const manifestJson = `${JSON.stringify(manifest, null, 2)}\n`;
-		await writeFile(join(dir, "deck.json"), manifestJson, "utf8");
+		await atomicWriteFile(join(dir, "deck.json"), manifestJson, "utf8");
 
 		return {
 			slug,
 			dir,
-			rev: computeRev(manifestJson, htmls),
+			rev: sha16([manifestJson, ...htmls]),
 			doc: validated,
 			slideFiles,
+			slideHashes,
+			metaHash: computeMetaHash(manifest),
+			warnings,
 		};
 	}
 
-	async listAssets(slug: string): Promise<LocalAssetInfo[]> {
+	async listAssets(idOrSlug: string): Promise<LocalAssetInfo[]> {
+		const slug = await this.resolveDeckSlug(idOrSlug);
 		const assetsDir = join(this.deckDir(slug), "assets");
 		await mkdir(assetsDir, { recursive: true });
 		const out: LocalAssetInfo[] = [];
@@ -325,7 +488,7 @@ export class DeckStore {
 				const info = mimeForFile(entry.name);
 				if (!info) continue;
 				const rel = relative(assetsDir, full).split(sep).join("/");
-				if (!isValidAssetId(rel)) continue;
+				if (!isAssetPath(rel) && !isAssetUuid(rel)) continue;
 				const st = await stat(full);
 				const item: LocalAssetInfo = {
 					assetId: rel,
@@ -353,10 +516,11 @@ export class DeckStore {
 	}
 
 	async resolveAsset(
-		slug: string,
+		idOrSlug: string,
 		assetId: string,
 	): Promise<{ fullPath: string; mimeType: string; kind: "image" | "svg" | "video" }> {
-		if (!isValidAssetId(assetId))
+		const slug = await this.resolveDeckSlug(idOrSlug);
+		if (!isAssetPath(assetId) && !isAssetUuid(assetId))
 			throw new StoreError("VALIDATION", `Invalid asset id "${assetId}"`);
 		const assetsDir = resolve(this.deckDir(slug), "assets");
 		const fullPath = resolve(assetsDir, assetId);
@@ -373,26 +537,92 @@ export class DeckStore {
 		return { fullPath, mimeType: info.mime, kind: info.kind };
 	}
 
-	async writeAsset(slug: string, filename: string, bytes: Uint8Array | string): Promise<string> {
-		const clean = filename
-			.replace(/^\/+/, "")
-			.replace(/[^a-zA-Z0-9._/-]/g, "-");
-		if (!isValidAssetId(clean))
+	async writeAsset(
+		idOrSlug: string,
+		filename: string,
+		bytes: Uint8Array | string,
+	): Promise<string> {
+		const slug = await this.resolveDeckSlug(idOrSlug);
+		const clean = filename.replace(/^\/+/, "").replace(/[^a-zA-Z0-9._/-]/g, "-");
+		if (!isAssetPath(clean) && !isAssetUuid(clean))
 			throw new StoreError("VALIDATION", `Invalid asset filename "${filename}"`);
 		const assetsDir = resolve(this.deckDir(slug), "assets");
 		const fullPath = resolve(assetsDir, clean);
 		if (!fullPath.startsWith(assetsDir + sep))
 			throw new StoreError("VALIDATION", `Asset path escapes deck assets directory`);
-		await mkdir(resolve(fullPath, ".."), { recursive: true });
-		await writeFile(fullPath, bytes);
+		await atomicWriteFile(fullPath, bytes);
 		return clean;
 	}
 
+	/**
+	 * BASE_LAYER §6 & §17.10 `asset_import`: copies a local file into `decks/<slug>/assets/`.
+	 * Remote `url` is explicitly rejected with `UNAVAILABLE` in local-only `slides`.
+	 */
+	async importAsset(
+		idOrSlug: string,
+		input: { path?: string; url?: string; name?: string },
+	): Promise<LocalAssetInfo & { src: string }> {
+		if (input.url) {
+			throw new StoreError(
+				"UNAVAILABLE",
+				"Remote URL asset import is disabled in local-only slides; pass a local file path instead",
+			);
+		}
+		if (!input.path) {
+			throw new StoreError("VALIDATION", "Provide a local file path to import");
+		}
+		const slug = await this.resolveDeckSlug(idOrSlug);
+		const sourcePath = resolve(this.workspaceRoot, input.path);
+		let bytes: Buffer;
+		try {
+			bytes = await readFile(sourcePath);
+		} catch (e) {
+			const code = (e as NodeJS.ErrnoException | undefined)?.code;
+			throw new StoreError(
+				code === "ENOENT" ? "NOT_FOUND" : "UNAVAILABLE",
+				`Could not read local asset at "${input.path}"`,
+			);
+		}
+		const srcExt = extname(sourcePath).toLowerCase();
+		const targetBase = input.name
+			? input.name.includes(".")
+				? input.name
+				: `${input.name}${srcExt}`
+			: basename(sourcePath);
+		const info = mimeForFile(targetBase);
+		if (!info) {
+			throw new StoreError(
+				"VALIDATION",
+				`Unsupported media extension for "${targetBase}" (allowed: png, jpg, jpeg, webp, gif, svg, mp4, webm, mov)`,
+			);
+		}
+		const assetId = await this.writeAsset(slug, targetBase, bytes);
+		const out: LocalAssetInfo & { src: string } = {
+			assetId,
+			src: `asset:${assetId}`,
+			kind: info.kind,
+			mimeType: info.mime,
+			sizeBytes: bytes.byteLength,
+		};
+		if (info.mime === "image/png") {
+			const dims = readPngDimensions(bytes);
+			if (dims) {
+				out.width = dims.width;
+				out.height = dims.height;
+			}
+		} else if (info.kind === "svg") {
+			const vb = readSvgViewBox(bytes.toString("utf8"));
+			if (vb) out.viewBox = vb;
+		}
+		return out;
+	}
+
 	async embeddedAssetUrls(
-		slug: string,
+		idOrSlug: string,
 		slides: Iterable<Slide>,
 		opts: { strict?: boolean } = {},
 	): Promise<(assetId: string) => string | null> {
+		const slug = await this.resolveDeckSlug(idOrSlug);
 		const urls = new Map<string, string | null>();
 		const ids = new Set<string>();
 		const failed: string[] = [];
@@ -424,181 +654,39 @@ export class DeckStore {
 		return (id) => urls.get(id) ?? null;
 	}
 
-	// --- Comments persistence ---
+	// --- Comments v2 persistence (with transparent v1 read migration) ---
 
-	private commentsPath(slug: string): string {
+	commentsPath(slug: string): string {
 		return join(this.deckDir(slug), "comments.json");
 	}
 
-	async loadComments(slug: string): Promise<CommentThread[]> {
+	async loadComments(idOrSlug: string): Promise<CommentThread[]> {
+		const slug = await this.resolveDeckSlug(idOrSlug);
+		return this.loadCommentsBySlug(slug);
+	}
+
+	async loadCommentsBySlug(slug: string): Promise<CommentThread[]> {
 		try {
 			const raw = await readFile(this.commentsPath(slug), "utf8");
-			return commentsFile.parse(JSON.parse(raw)).threads;
+			const { threads } = parseCommentsFile(JSON.parse(raw));
+			return threads;
 		} catch {
 			return [];
 		}
 	}
 
-	async saveComments(slug: string, threads: CommentThread[]): Promise<CommentThread[]> {
-		const payload = commentsFile.parse({ version: 1, threads });
-		await writeFile(this.commentsPath(slug), `${JSON.stringify(payload, null, 2)}\n`, "utf8");
+	async saveCommentsUnlocked(slug: string, threads: CommentThread[]): Promise<CommentThread[]> {
+		const payload = commentsFileV2.parse({ version: 2, threads });
+		await atomicWriteFile(
+			this.commentsPath(slug),
+			`${JSON.stringify(payload, null, 2)}\n`,
+			"utf8",
+		);
 		return payload.threads;
 	}
 
-	async addComment(
-		slug: string,
-		input: { anchor: CommentAnchor; body: string },
-	): Promise<CommentThread> {
-		const threads = await this.loadComments(slug);
-		const now = new Date().toISOString();
-		const thread: CommentThread = {
-			id: randomUUID(),
-			state: "open",
-			anchor: input.anchor,
-			body: input.body.trim(),
-			replies: [],
-			createdAt: now,
-			updatedAt: now,
-		};
-		threads.push(thread);
-		await this.saveComments(slug, threads);
-		return thread;
+	async saveComments(idOrSlug: string, threads: CommentThread[]): Promise<CommentThread[]> {
+		const slug = await this.resolveDeckSlug(idOrSlug);
+		return withDeckLock(this.deckDir(slug), () => this.saveCommentsUnlocked(slug, threads));
 	}
-
-	async updateComment(
-		slug: string,
-		id: string,
-		patch: { body?: string; state?: "open" | "resolved"; anchor?: CommentAnchor },
-	): Promise<CommentThread> {
-		const threads = await this.loadComments(slug);
-		const idx = threads.findIndex((t) => t.id === id);
-		if (idx < 0) throw new StoreError("NOT_FOUND", `Comment ${id} not found`);
-		const prev = threads[idx]!;
-		const next: CommentThread = {
-			...prev,
-			...(patch.body !== undefined ? { body: patch.body.trim() } : {}),
-			...(patch.state !== undefined ? { state: patch.state } : {}),
-			...(patch.anchor !== undefined ? { anchor: patch.anchor } : {}),
-			updatedAt: new Date().toISOString(),
-		};
-		threads[idx] = next;
-		await this.saveComments(slug, threads);
-		return next;
-	}
-
-	async replyComment(
-		slug: string,
-		id: string,
-		input: { author: "user" | "agent"; body: string },
-	): Promise<CommentThread> {
-		const threads = await this.loadComments(slug);
-		const idx = threads.findIndex((t) => t.id === id);
-		if (idx < 0) throw new StoreError("NOT_FOUND", `Comment ${id} not found`);
-		const now = new Date().toISOString();
-		const prev = threads[idx]!;
-		const next: CommentThread = {
-			...prev,
-			replies: [
-				...prev.replies,
-				{ id: randomUUID(), author: input.author, body: input.body.trim(), createdAt: now },
-			],
-			updatedAt: now,
-		};
-		threads[idx] = next;
-		await this.saveComments(slug, threads);
-		return next;
-	}
-
-	async deleteComment(slug: string, id: string): Promise<void> {
-		const threads = await this.loadComments(slug);
-		const next = threads.filter((t) => t.id !== id);
-		if (next.length === threads.length)
-			throw new StoreError("NOT_FOUND", `Comment ${id} not found`);
-		await this.saveComments(slug, next);
-	}
-}
-
-function summarizeElement(el: Element): string {
-	if (el.type === "text") {
-		const text = el.text.paragraphs
-			.map((p) => p.runs.map((r) => r.text).join(""))
-			.join(" ")
-			.trim();
-		const snippet = text.length > 48 ? `${text.slice(0, 48)}…` : text;
-		const tag = el.text.paragraphs[0]?.tag ?? "p";
-		return snippet ? `${tag} "${snippet}"` : `${tag} (${el.name || "text"})`;
-	}
-	return el.name ? `${el.type} "${el.name}"` : el.type;
-}
-
-/**
- * Formats one or more comment threads as clean, agent-ready Markdown for copying to clipboard.
- */
-export function formatCommentsForClipboard(
-	loaded: LoadedDeck,
-	threads: readonly CommentThread[],
-): string {
-	if (threads.length === 0) return "";
-	const bySlide = new Map<string, CommentThread[]>();
-	for (const t of threads) {
-		const list = bySlide.get(t.anchor.slideId) ?? [];
-		list.push(t);
-		bySlide.set(t.anchor.slideId, list);
-	}
-	const lines: string[] = [
-		`## Slide Comments — ${loaded.doc.title} (\`decks/${loaded.slug}\`)`,
-		"",
-	];
-	const orderedSlideIds = [
-		...loaded.doc.slideOrder.filter((id) => bySlide.has(id)),
-		...[...bySlide.keys()].filter((id) => !loaded.doc.slideOrder.includes(id)),
-	];
-	for (const slideId of orderedSlideIds) {
-		const slideThreads = bySlide.get(slideId)!;
-		const slideIndex = loaded.doc.slideOrder.indexOf(slideId);
-		const slide = loaded.doc.slides[slideId];
-		const file = loaded.slideFiles[slideId];
-		const label =
-			slideIndex >= 0
-				? `Slide ${slideIndex + 1}${slide?.title ? `: ${slide.title}` : ""}`
-				: `Slide (${slideId})`;
-		const fileNote = file ? ` — \`decks/${loaded.slug}/slides/${file}\`` : "";
-		lines.push(`### ${label}${fileNote} (slideId: \`${slideId}\`)`);
-		slideThreads.forEach((t, i) => {
-			const parts: string[] = [];
-			if (t.anchor.kind === "element") {
-				const el = slide?.elements[t.anchor.elementId];
-				const desc = el ? summarizeElement(el) : `element (missing)`;
-				parts.push(`Element: ${desc} (\`data-id="${t.anchor.elementId}"\`)`);
-			} else if (t.anchor.kind === "region") {
-				const r = t.anchor.rect;
-				const x1 = Math.round(r.x * SLIDE_WIDTH);
-				const y1 = Math.round(r.y * SLIDE_HEIGHT);
-				if (r.width > 0 && r.height > 0) {
-					const x2 = Math.round((r.x + r.width) * SLIDE_WIDTH);
-					const y2 = Math.round((r.y + r.height) * SLIDE_HEIGHT);
-					parts.push(`Region: x=${x1}..${x2}, y=${y1}..${y2} (${x2 - x1}×${y2 - y1}px)`);
-				} else {
-					parts.push(`Point: (${x1}, ${y1}) on 1920×1080 canvas`);
-				}
-			} else {
-				parts.push("Whole slide");
-			}
-			if (t.anchor.animation) {
-				parts.push(
-					`Animation step ${t.anchor.animation.step}/${t.anchor.animation.totalSteps}`,
-				);
-			}
-			lines.push(`${i + 1}. **[${parts.join(" | ")}]**`);
-			for (const bodyLine of t.body.split("\n")) {
-				lines.push(`   ${bodyLine}`);
-			}
-			for (const reply of t.replies) {
-				const who = reply.author === "agent" ? "Agent" : "Follow-up";
-				lines.push(`   - *${who}:* ${reply.body.replace(/\n/g, " ")}`);
-			}
-		});
-		lines.push("");
-	}
-	return lines.join("\n").trimEnd();
 }

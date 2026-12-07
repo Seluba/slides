@@ -1,124 +1,397 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { randomUUID } from "node:crypto";
-import { applyOps, parseSlideHtml } from "@slides/deck-model";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { lowerAnimateOps } from "./animate";
 import { renderChartPng } from "./charts";
+import { CommentService, formatCommentsHandoff } from "./comments";
+import { StoreError } from "./errors";
+import { DeckEventBus } from "./events";
 import { exportStandaloneHtml } from "./export";
-import { DeckStore, formatCommentsForClipboard } from "./store";
+import { withDeckLock } from "./lock";
+import { DeckService } from "./service";
+import { DeckStore } from "./store";
 import { sanitizeSvg } from "./svg";
+import { readActiveView, writeViewHeartbeat } from "./view-state";
 
-describe("DeckStore (local filesystem, assets, comments, clipboard, HTML export)", () => {
+describe("DeckStore + L3 Services (BASE_LAYER §3–§8, §12, N3, N4, N8)", () => {
 	let root: string;
 	let store: DeckStore;
+	let events: DeckEventBus;
+	let service: DeckService;
+	let comments: CommentService;
 
 	beforeEach(async () => {
 		root = await mkdtemp(join(tmpdir(), "slides-store-"));
 		store = new DeckStore(root);
+		events = new DeckEventBus();
+		service = new DeckService(store, events);
+		comments = new CommentService(store, events);
 	});
 
 	afterEach(async () => {
 		await rm(root, { recursive: true, force: true });
 	});
 
-	it("creates, persists, reloads decks with local assets, animations, and clipboard comments", async () => {
+	it("supports id-or-slug lookup, CAS, slide-scoped stale baseRev, requestId replay, journal & session-grouped undo/redo", async () => {
 		const created = await store.createDeck({ title: "Test Deck", preset: "ink" });
-		expect(created.slug).toBe("test-deck");
-		expect(created.doc.slideOrder).toHaveLength(1);
+		const deckId = created.doc.id;
+		const s1 = created.doc.slideOrder[0]!;
+		const s2 = randomUUID();
 
+		// Lookup by UUID and by slug both resolve identically
+		expect((await service.load(deckId)).slug).toBe("test-deck");
+		expect((await service.load("test-deck")).doc.id).toBe(deckId);
+
+		// Add slide 2 via L3 command
+		const added = await service.applyCommand({
+			deck: deckId,
+			baseRev: created.rev,
+			requestId: "req-add-s2",
+			tool: "deck_set_outline",
+			label: "Add slide 2",
+			actor: "agent",
+			sessionId: "sess-1",
+			ops: [
+				{
+					type: "slide.insert",
+					slide: {
+						...created.doc.slides[s1]!,
+						id: s2,
+						title: "Slide 2",
+						status: "pending",
+						rootIds: [],
+						elements: {},
+					},
+					beforeId: null,
+				},
+			],
+		});
+		expect(added.replayed).toBe(false);
+		expect(added.loaded.doc.slideOrder).toEqual([s1, s2]);
+
+		// Idempotent replay with same requestId + same input
+		const replayed = await service.applyCommand({
+			deck: deckId,
+			baseRev: created.rev,
+			requestId: "req-add-s2",
+			tool: "deck_set_outline",
+			label: "Add slide 2",
+			actor: "agent",
+			sessionId: "sess-1",
+			ops: [
+				{
+					type: "slide.insert",
+					slide: {
+						...created.doc.slides[s1]!,
+						id: s2,
+						title: "Slide 2",
+						status: "pending",
+						rootIds: [],
+						elements: {},
+					},
+					beforeId: null,
+				},
+			],
+		});
+		expect(replayed.replayed).toBe(true);
+		expect(replayed.rev).toBe(added.rev);
+
+		// Reusing requestId with different input -> VALIDATION
+		await expect(
+			service.applyCommand({
+				deck: deckId,
+				baseRev: added.rev,
+				requestId: "req-add-s2",
+				tool: "deck_set_outline",
+				label: "Different",
+				actor: "agent",
+				ops: [],
+			}),
+		).rejects.toMatchObject({ code: "VALIDATION" });
+
+		// Write slide 1 (moves rev from revA -> revB)
+		const revA = added.rev;
+		const w1 = await service.applyCommand({
+			deck: "test-deck",
+			baseRev: revA,
+			tool: "slides_write",
+			label: "Write slide 1",
+			actor: "agent",
+			sessionId: "sess-1",
+			targetSlideIds: [s1],
+			replaceSlides: [
+				{
+					id: s1,
+					html: `<section id="${s1}" data-slider-format="1" style="background:#0f0f10;display:block;padding:0px"><h1 style="position:absolute;left:128px;top:128px;width:900px;height:120px;font-size:72px;color:#ededef">Slide One</h1><aside></aside></section>`,
+				},
+			],
+		});
+		expect(w1.rev).not.toBe(revA);
+
+		// Slide-scoped write to slide 2 using STALE revA succeeds because slide 2 + meta are unchanged!
+		const w2 = await service.applyCommand({
+			deck: "test-deck",
+			baseRev: revA,
+			tool: "slides_write",
+			label: "Write slide 2",
+			actor: "agent",
+			sessionId: "sess-1",
+			targetSlideIds: [s2],
+			replaceSlides: [
+				{
+					id: s2,
+					html: `<section id="${s2}" data-slider-format="1" style="background:#0f0f10;display:block;padding:0px"><h2 style="position:absolute;left:128px;top:128px;width:900px;height:120px;font-size:64px;color:#ededef">Slide Two</h2><aside></aside></section>`,
+				},
+			],
+		});
+		expect(w2.changedSlideIds).toEqual([s2]);
+
+		// Slide-scoped write to slide 1 using STALE revA MUST CONFLICT with currentRev + changedSlideIds
+		await expect(
+			service.applyCommand({
+				deck: "test-deck",
+				baseRev: revA,
+				tool: "slides_write",
+				label: "Conflicting slide 1",
+				actor: "user",
+				targetSlideIds: [s1],
+				replaceSlides: [
+					{
+						id: s1,
+						html: `<section id="${s1}" data-slider-format="1" style="background:#0f0f10;display:block;padding:0px"><aside></aside></section>`,
+					},
+				],
+			}),
+		).rejects.toMatchObject({
+			code: "CONFLICT",
+			currentRev: w2.rev,
+			changedSlideIds: expect.arrayContaining([s1]),
+		});
+
+		// Unlisted hand-made .html file in slides/ is NEVER deleted and reported as warning
+		const handFile = join(store.deckDir("test-deck"), "slides", "99-hand-made.html");
+		await writeFile(handFile, "<section>hand-made</section>", "utf8");
+		const reloaded = await service.load("test-deck");
+		expect(reloaded.warnings.some((w) => w.includes("99-hand-made.html"))).toBe(true);
+		expect(await readFile(handFile, "utf8")).toContain("hand-made");
+
+		// All 3 agent commits in sess-1 share ONE historyGroupId -> one undo reverts all 3!
+		const hist = await service.getHistory("test-deck");
+		expect(hist.canUndo).toBe(true);
+		expect(hist.lastAgentSlideId).toBe(s2);
+		const undone = await service.undoCommand("test-deck");
+		expect(undone.loaded.doc.slideOrder).toEqual([s1]);
+
+		// Redo brings them back!
+		const redone = await service.redoCommand("test-deck");
+		expect(redone.loaded.doc.slideOrder).toEqual([s1, s2]);
+	});
+
+	it("migrates comments.json v1 to v2, enforces commentVersion CAS + dedup, submissions & §7 handoff", async () => {
+		const created = await store.createDeck({ title: "Comment Deck", preset: "paper" });
 		const slideId = created.doc.slideOrder[0]!;
-		const chart = await renderChartPng(
-			{
-				type: "bar",
-				labels: ["A", "B"],
-				series: [{ name: "Score", values: [10, 20] }],
+		const elId = randomUUID();
+		const w = await service.applyCommand({
+			deck: "comment-deck",
+			baseRev: created.rev,
+			label: "Add heading",
+			actor: "user",
+			targetSlideIds: [slideId],
+			replaceSlides: [
+				{
+					id: slideId,
+					html: `<section id="${slideId}" data-slider-format="1" style="background:#ffffff;display:block;padding:0px"><h1 data-id="${elId}" style="position:absolute;left:128px;top:128px;width:900px;height:120px;font-size:72px;color:#111113">Hello</h1><aside></aside></section>`,
+				},
+			],
+		});
+
+		// Write legacy v1 comments.json
+		const legacyId = randomUUID();
+		await writeFile(
+			store.commentsPath("comment-deck"),
+			JSON.stringify({
+				version: 1,
+				threads: [
+					{
+						id: legacyId,
+						state: "open",
+						anchor: {
+							kind: "element",
+							slideId,
+							elementId: elId,
+							pin: { x: 0.5, y: 0.5 },
+						},
+						body: "Legacy v1 comment",
+						replies: [],
+						createdAt: "2026-12-07T00:00:00.000Z",
+						updatedAt: "2026-12-07T00:00:00.000Z",
+					},
+				],
+			}),
+			"utf8",
+		);
+
+		const listed = await comments.list("comment-deck");
+		expect(listed.threads).toHaveLength(1);
+		expect(listed.threads[0]!.anchors).toHaveLength(1);
+		expect(listed.threads[0]!.commentVersion).toBe(1);
+		expect(listed.threads[0]!.orphaned).toBe(false);
+
+		// Submit appends submission without bumping commentVersion
+		const sub = await comments.submit("comment-deck", {
+			commentIds: [legacyId],
+			via: "clipboard",
+		});
+		expect(sub.threads[0]!.commentVersion).toBe(1);
+		expect(sub.threads[0]!.sent).toBe(true);
+		expect(sub.threads[0]!.answered).toBe(false);
+		expect(sub.handoff).toContain("[Slide comments]");
+		expect(sub.handoff).toContain(`Deck: decks/comment-deck (id ${w.loaded.doc.id}) (rev ${w.rev})`);
+		expect(sub.handoff).toContain(`Comment thread: ${legacyId} (version 1)`);
+		expect(sub.handoff).toContain("Threads are resolved by people; the agent only replies.");
+
+		// Verify file was migrated to version 2 on write
+		const rawComments = JSON.parse(await readFile(store.commentsPath("comment-deck"), "utf8"));
+		expect(rawComments.version).toBe(2);
+
+		// Agent reply bumps commentVersion, sets answered=true, sent=false
+		const rep = await comments.reply("comment-deck", legacyId, {
+			author: "agent",
+			body: "Updated heading size.",
+			commentVersion: 1,
+			requestId: "reply-req-1",
+		});
+		expect(rep.thread.commentVersion).toBe(2);
+		expect(rep.thread.answered).toBe(true);
+		expect(rep.thread.sent).toBe(false);
+		expect(rep.thread.state).toBe("open");
+
+		// Retrying same requestId with OLD commentVersion deduplicates cleanly (lesson A18)
+		const retry = await comments.reply("comment-deck", legacyId, {
+			author: "agent",
+			body: "Updated heading size.",
+			commentVersion: 1,
+			requestId: "reply-req-1",
+		});
+		expect(retry.replayed).toBe(true);
+
+		// Stale commentVersion with new requestId -> CONFLICT with commentVersion + newReplies
+		await expect(
+			comments.reply("comment-deck", legacyId, {
+				author: "agent",
+				body: "Second reply",
+				commentVersion: 1,
+				requestId: "reply-req-2",
+			}),
+		).rejects.toMatchObject({
+			code: "CONFLICT",
+			details: {
+				commentVersion: 2,
+				newReplies: expect.arrayContaining([
+					expect.objectContaining({ body: "Updated heading size." }),
+				]),
 			},
+		});
+
+		// Person resolves, then user reply reopens it
+		await comments.setState("comment-deck", legacyId, "resolved");
+		const reopened = await comments.reply("comment-deck", legacyId, {
+			author: "user",
+			body: "Actually make it blue",
+		});
+		expect(reopened.thread.state).toBe("open");
+	});
+
+	it("handles asset_import (local path OK, url UNAVAILABLE), stale .lock break, view heartbeat, and SSE replay", async () => {
+		const created = await store.createDeck({ title: "Media Deck", preset: "paper" });
+		const srcPng = join(root, "source-chart.png");
+		const chart = await renderChartPng(
+			{ type: "bar", labels: ["A", "B"], series: [{ name: "S", values: [1, 2] }] },
 			created.doc,
 		);
-		const chartAsset = await store.writeAsset("test-deck", "scores.png", chart.png);
+		await writeFile(srcPng, chart.png);
+
+		const imported = await store.importAsset("media-deck", { path: srcPng, name: "q1-chart" });
+		expect(imported.assetId).toBe("q1-chart.png");
+		expect(imported.src).toBe("asset:q1-chart.png");
+		expect(imported.width).toBe(2400);
+
+		await expect(
+			store.importAsset("media-deck", { url: "https://example.com/a.png" }),
+		).rejects.toMatchObject({ code: "UNAVAILABLE" });
+
+		// SVG sanitize + standalone HTML export + animation ops
 		const svg = sanitizeSvg(
-			`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><circle cx="50" cy="50" r="40" fill="#3b82f6"/></svg>`,
+			`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><circle cx="50" cy="50" r="40" fill="#2563eb"/></svg>`,
 		);
-		const svgAsset = await store.writeAsset("test-deck", "dot.svg", svg.svg);
-		// Simulate a local MP4 video file
-		await store.writeAsset("test-deck", "clip.mp4", Buffer.from([0, 0, 0, 24]));
-
-		const assets = await store.listAssets("test-deck");
-		expect(assets.map((a) => a.assetId)).toEqual(["clip.mp4", "dot.svg", "scores.png"]);
-		expect(assets.find((a) => a.assetId === "clip.mp4")?.kind).toBe("video");
-		expect(assets.find((a) => a.assetId === "scores.png")?.width).toBe(2400);
-
+		await store.writeAsset("media-deck", "dot.svg", svg.svg);
+		const slideId = created.doc.slideOrder[0]!;
 		const hId = randomUUID();
-		const imgId = randomUUID();
-		const vidId = randomUUID();
-		const html = `<section id="${slideId}" data-slider-format="1" style="background:#0f0f10;display:block;padding:0px">
-  <h1 data-id="${hId}" style="position:absolute;left:128px;top:128px;width:1200px;height:120px;font-size:72px;color:#ededef">Hello Local Slides</h1>
-  <img data-id="${imgId}" src="asset:${chartAsset}" alt="Scores" style="position:absolute;left:128px;top:300px;width:800px;height:420px;object-fit:contain">
-  <img src="asset:${svgAsset}" alt="Dot" data-svg data-view-box="0 0 100 100" style="position:absolute;left:1500px;top:128px;width:120px;height:120px;object-fit:contain">
-  <x-video data-id="${vidId}" data-source="asset:clip.mp4" alt="Demo video" style="position:absolute;left:1000px;top:300px;width:640px;height:360px;object-fit:contain"></x-video>
-  <aside>Speaker note line</aside>
-</section>`;
-
-		const parsed = parseSlideHtml(html, {
-			doc: created.doc,
-			slideId,
-			newId: () => randomUUID(),
-		});
-		expect(parsed.ok).toBe(true);
-		if (!parsed.ok) return;
-
-		created.doc.slides[slideId] = { ...parsed.slide, title: "Intro" };
-		const animated = lowerAnimateOps(
-			created.doc.slides[slideId]!,
-			[
-				{ kind: "preset", preset: "slide-in-up", elementIds: [hId], durationMs: 500 },
-				{ kind: "appear", effect: "fade", elementIds: [imgId], trigger: "click" },
+		const w = await service.applyCommand({
+			deck: "media-deck",
+			baseRev: created.rev,
+			label: "Add content",
+			actor: "user",
+			targetSlideIds: [slideId],
+			replaceSlides: [
+				{
+					id: slideId,
+					html: `<section id="${slideId}" data-slider-format="1" style="background:#ffffff;display:block;padding:0px"><h1 data-id="${hId}" style="position:absolute;left:128px;top:128px;width:900px;height:120px;font-size:72px;color:#111113">Hi</h1><img src="asset:q1-chart.png" alt="Chart" style="position:absolute;left:128px;top:300px;width:600px;height:320px;object-fit:contain"><aside></aside></section>`,
+				},
 			],
+		});
+		const anim = lowerAnimateOps(
+			w.loaded.doc.slides[slideId]!,
+			[{ kind: "preset", preset: "fade-in", elementIds: [hId] }],
 			() => randomUUID(),
 		);
-		expect(animated.ok).toBe(true);
-		if (!animated.ok) return;
+		expect(anim.ok).toBe(true);
+		const assetUrl = await store.embeddedAssetUrls("media-deck", Object.values(w.loaded.doc.slides));
+		const html = await exportStandaloneHtml(w.loaded.doc, { assetUrl });
+		expect(html.html).toContain("data:image/png;base64,");
 
-		const nextDoc = applyOps(created.doc, animated.ops).doc;
-		await store.saveDeck("test-deck", nextDoc);
+		// Stale lock (>30s old) is automatically broken
+		const lockPath = join(store.deckDir("media-deck"), ".lock");
+		await writeFile(
+			lockPath,
+			JSON.stringify({ pid: 999999, host: "old", at: "2020-01-01T00:00:00.000Z" }),
+			"utf8",
+		);
+		const ran = await withDeckLock(store.deckDir("media-deck"), async () => "ok");
+		expect(ran).toBe("ok");
 
-		// Reload from HTML on disk and verify full lossless round-trip
-		const reloaded = await store.loadDeck("test-deck");
-		expect(reloaded.doc.slides[slideId]?.title).toBe("Intro");
-		expect(reloaded.doc.slides[slideId]?.notes).toBe("Speaker note line");
-		expect(reloaded.doc.slides[slideId]?.elements[hId]?.clips).toHaveLength(1);
-		expect(reloaded.doc.slides[slideId]?.elements[imgId]?.builds).toHaveLength(1);
-		expect(reloaded.doc.slides[slideId]?.elements[vidId]?.type).toBe("video");
-
-		// Comments + formatted clipboard Markdown
-		const c1 = await store.addComment("test-deck", {
-			anchor: {
-				kind: "element",
-				slideId,
-				elementId: hId,
-				pin: { x: 0.5, y: 0.5 },
-				animation: { step: 1, totalSteps: 2 },
-			},
-			body: "Make this title punchier",
+		// View heartbeat (N8): fresh returns connected:true, stale >10s returns connected:false
+		expect((await readActiveView(root)).connected).toBe(false);
+		await writeViewHeartbeat(root, "tab-1", {
+			deck: "media-deck",
+			deckId: created.doc.id,
+			rev: w.rev,
+			mode: "view",
+			slideId,
+			slideIndex: 0,
+			slideCount: 1,
+			selection: [hId],
 		});
-		await store.replyComment("test-deck", c1.id, { author: "user", body: "Maybe 5 words max" });
-		const threads = await store.loadComments("test-deck");
-		const md = formatCommentsForClipboard(reloaded, threads);
-		expect(md).toContain("## Slide Comments — Test Deck (`decks/test-deck`)");
-		expect(md).toContain(`data-id="${hId}"`);
-		expect(md).toContain("Animation step 1/2");
-		expect(md).toContain("Make this title punchier");
-		expect(md).toContain("Maybe 5 words max");
+		const live = await readActiveView(root);
+		expect(live.connected).toBe(true);
+		if (live.connected) expect(live.view.slideId).toBe(slideId);
+		const stale = await readActiveView(root, Date.now() + 20_000);
+		expect(stale).toEqual({ connected: false, view: null });
 
-		// Standalone HTML export with embedded fonts & images + WAAPI runtime
-		const assetUrl = await store.embeddedAssetUrls("test-deck", Object.values(reloaded.doc.slides));
-		const exported = await exportStandaloneHtml(reloaded.doc, { assetUrl });
-		expect(exported.slideCount).toBe(1);
-		expect(exported.html).toContain("Hello Local Slides");
-		expect(exported.html).toContain("data:image/png;base64,");
-		expect(exported.html).toContain("data:image/svg+xml;base64,");
-		expect(exported.html).toContain("playStep");
+		// Event bus replay & reset
+		const deckId = created.doc.id;
+		const e1 = events.publish(deckId, "deck.changed", {
+			deckId,
+			rev: w.rev,
+			changedSlideIds: [slideId],
+			actor: "agent",
+		});
+		const repOk = events.replayAfter(deckId, e1.seq - 1);
+		expect(repOk.reset).toBe(false);
+		expect(repOk.events.some((e) => e.seq === e1.seq)).toBe(true);
+		const repFuture = events.replayAfter(deckId, e1.seq + 50);
+		expect(repFuture.reset).toBe(true);
 	});
 });

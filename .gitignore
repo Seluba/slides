@@ -1,7 +1,14 @@
 node_modules/
 dist/
+.output/
+.nitro/
+.tanstack/
 .vite/
 exports/
+**/exports/
+**/.history/
+**/.lock
+.view/
 *.log
 .DS_Store
 .env

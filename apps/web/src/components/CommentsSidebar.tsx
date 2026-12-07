@@ -1,8 +1,17 @@
-import { type DeckDocument, SLIDE_HEIGHT, SLIDE_WIDTH } from "@slides/deck-model";
-import type { CommentThread } from "@slides/deck-store";
-import { Check, ClipboardCopy, Copy, MessageSquare, RotateCcw, Send, Trash2 } from "lucide-react";
+import type { DeckDocument } from "@slides/deck-model";
+import {
+	AlertTriangle,
+	Check,
+	Copy,
+	MessageSquare,
+	Pencil,
+	RotateCcw,
+	Send,
+	Trash2,
+} from "lucide-react";
 import { useState } from "react";
-import { describeElement } from "./SlideStage";
+import { anchorLabel } from "~/lib/pins";
+import type { CommentThreadView } from "~/lib/schemas";
 
 export function CommentsSidebar({
 	doc,
@@ -11,23 +20,29 @@ export function CommentsSidebar({
 	openCommentId,
 	onJumpToComment,
 	onReply,
+	onEdit,
 	onResolve,
 	onDelete,
+	onResendOne,
 	onCopyOne,
-	onCopySlide,
+	onSendSlide,
+	onSendAll,
 	onCopyAll,
 	onStartCommentMode,
 }: {
 	doc: DeckDocument;
 	activeSlideId: string;
-	comments: CommentThread[];
+	comments: CommentThreadView[];
 	openCommentId: string | null;
-	onJumpToComment: (thread: CommentThread) => void;
-	onReply: (id: string, body: string) => Promise<void>;
+	onJumpToComment: (thread: CommentThreadView) => void;
+	onReply: (id: string, body: string, sendToAgent: boolean) => Promise<void>;
+	onEdit: (id: string, body: string, commentVersion: number) => Promise<void>;
 	onResolve: (id: string, resolved: boolean) => Promise<void>;
 	onDelete: (id: string) => Promise<void>;
+	onResendOne: (id: string) => Promise<void>;
 	onCopyOne: (id: string) => Promise<void>;
-	onCopySlide: () => Promise<void>;
+	onSendSlide: () => Promise<void>;
+	onSendAll: () => Promise<void>;
 	onCopyAll: () => Promise<void>;
 	onStartCommentMode: () => void;
 }) {
@@ -35,12 +50,16 @@ export function CommentsSidebar({
 	const [showResolved, setShowResolved] = useState(false);
 
 	const openAll = comments.filter((c) => c.state === "open");
-	const openOnSlide = openAll.filter((c) => c.anchor.slideId === activeSlideId);
+	const sendableAll = openAll.filter((c) => !c.orphaned);
+	const openOnSlide = openAll.filter((c) =>
+		c.anchors.some((a) => a.slideId === activeSlideId),
+	);
+	const sendableOnSlide = openOnSlide.filter((c) => !c.orphaned);
 	const resolvedCount = comments.length - openAll.length;
 
 	const visible = comments.filter(
 		(c) =>
-			(filter === "all" || c.anchor.slideId === activeSlideId) &&
+			(filter === "all" || c.anchors.some((a) => a.slideId === activeSlideId)) &&
 			(showResolved || c.state === "open"),
 	);
 
@@ -93,8 +112,11 @@ export function CommentsSidebar({
 							</span>
 						</div>
 						<p className="text-xs leading-relaxed">
-							Press <kbd className="rounded border border-border bg-surface-2 px-1 py-0.5 font-mono text-[10px]">C</kbd>{" "}
-							to click an element, drop a pin, or drag a box. Then copy comments straight to your clipboard for your coding agent.
+							Press{" "}
+							<kbd className="rounded border border-border bg-surface-2 px-1 py-0.5 font-mono text-[10px]">
+								C
+							</kbd>{" "}
+							to click an element, drop a pin, or drag a region. Press Enter in the composer to post and copy the prompt for your agent.
 						</p>
 						<button
 							type="button"
@@ -115,38 +137,48 @@ export function CommentsSidebar({
 							showSlideBadge={filter === "all"}
 							onJump={() => onJumpToComment(t)}
 							onReply={onReply}
+							onEdit={onEdit}
 							onResolve={onResolve}
 							onDelete={onDelete}
+							onResend={() => onResendOne(t.id)}
 							onCopy={() => onCopyOne(t.id)}
 						/>
 					))
 				)}
 			</div>
 
-			{/* Sticky Clipboard Export Footer */}
+			{/* Sticky Hand-off Footer (§16.9 & §13.1: Send all N + Copy button, no ⌘⇧C) */}
 			<div className="space-y-1.5 border-t border-border bg-surface-2/60 p-2.5">
-				{openOnSlide.length > 0 && openAll.length > openOnSlide.length ? (
+				{sendableOnSlide.length > 0 && sendableAll.length > sendableOnSlide.length ? (
 					<button
 						type="button"
-						onClick={() => void onCopySlide()}
+						onClick={() => void onSendSlide()}
 						className="flex w-full items-center justify-center gap-1.5 rounded-md border border-border-strong bg-background px-3 py-1.5 text-xs font-medium text-foreground hover:bg-surface-2"
 					>
-						<Copy className="size-3.5" />
-						Copy slide comments ({openOnSlide.length})
+						<Send className="size-3.5" />
+						Send slide comments ({sendableOnSlide.length})
 					</button>
 				) : null}
-				<button
-					type="button"
-					disabled={openAll.length === 0}
-					onClick={() => void onCopyAll()}
-					className="flex w-full items-center justify-center gap-1.5 rounded-md bg-primary px-3 py-2 text-xs font-medium text-primary-foreground shadow-sm transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
-				>
-					<ClipboardCopy className="size-3.5" />
-					Copy all open comments ({openAll.length})
-					<kbd className="ml-auto rounded bg-white/15 px-1 py-0.5 font-mono text-[10px]">
-						⌘⇧C
-					</kbd>
-				</button>
+				<div className="flex items-center gap-1.5">
+					<button
+						type="button"
+						disabled={sendableAll.length === 0}
+						onClick={() => void onSendAll()}
+						className="flex flex-1 items-center justify-center gap-1.5 rounded-md bg-primary px-3 py-2 text-xs font-medium text-primary-foreground shadow-sm transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
+					>
+						<Send className="size-3.5" />
+						Send all {sendableAll.length}
+					</button>
+					<button
+						type="button"
+						disabled={sendableAll.length === 0}
+						onClick={() => void onCopyAll()}
+						title="Copy formatted comments without recording a submission"
+						className="inline-flex items-center gap-1 rounded-md border border-border-strong bg-background px-2.5 py-2 text-xs font-medium text-foreground hover:bg-surface-2 disabled:cursor-not-allowed disabled:opacity-40"
+					>
+						<Copy className="size-3.5" /> Copy
+					</button>
+				</div>
 			</div>
 		</aside>
 	);
@@ -160,45 +192,55 @@ function CommentCard({
 	showSlideBadge,
 	onJump,
 	onReply,
+	onEdit,
 	onResolve,
 	onDelete,
+	onResend,
 	onCopy,
 }: {
 	index: number;
-	thread: CommentThread;
+	thread: CommentThreadView;
 	doc: DeckDocument;
 	active: boolean;
 	showSlideBadge: boolean;
 	onJump: () => void;
-	onReply: (id: string, body: string) => Promise<void>;
+	onReply: (id: string, body: string, sendToAgent: boolean) => Promise<void>;
+	onEdit: (id: string, body: string, commentVersion: number) => Promise<void>;
 	onResolve: (id: string, resolved: boolean) => Promise<void>;
 	onDelete: (id: string) => Promise<void>;
+	onResend: () => Promise<void>;
 	onCopy: () => Promise<void>;
 }) {
 	const [reply, setReply] = useState("");
 	const [busy, setBusy] = useState(false);
+	const [editing, setEditing] = useState(false);
+	const [editDraft, setEditDraft] = useState(thread.body);
 
-	const slideIdx = doc.slideOrder.indexOf(thread.anchor.slideId);
-	const slide = doc.slides[thread.anchor.slideId];
-	let targetLabel = "Slide";
-	if (thread.anchor.kind === "element") {
-		targetLabel = describeElement(slide?.elements[thread.anchor.elementId]);
-	} else if (thread.anchor.kind === "region") {
-		const r = thread.anchor.rect;
-		if (r.width > 0 && r.height > 0) {
-			targetLabel = `Region ${Math.round(r.width * SLIDE_WIDTH)}×${Math.round(r.height * SLIDE_HEIGHT)}`;
-		} else {
-			targetLabel = `Pin (${Math.round(r.x * SLIDE_WIDTH)}, ${Math.round(r.y * SLIDE_HEIGHT)})`;
-		}
-	}
+	const primaryAnchor = thread.anchors[0];
+	const slideIdx = primaryAnchor ? doc.slideOrder.indexOf(primaryAnchor.slideId) : -1;
+	const targetLabel = primaryAnchor
+		? `${anchorLabel(doc, primaryAnchor)}${thread.anchors.length > 1 ? ` +${thread.anchors.length - 1}` : ""}`
+		: "Slide";
 
-	const handleReply = async (e: React.FormEvent) => {
-		e.preventDefault();
+	const handleReply = async (sendToAgent: boolean) => {
 		if (!reply.trim() || busy) return;
 		setBusy(true);
 		try {
-			await onReply(thread.id, reply.trim());
+			await onReply(thread.id, reply.trim(), sendToAgent);
+			// Lesson A40: clear reply box only after server accepts
 			setReply("");
+		} finally {
+			setBusy(false);
+		}
+	};
+
+	const handleSaveEdit = async (e: React.FormEvent) => {
+		e.preventDefault();
+		if (!editDraft.trim() || busy) return;
+		setBusy(true);
+		try {
+			await onEdit(thread.id, editDraft.trim(), thread.commentVersion);
+			setEditing(false);
 		} finally {
 			setBusy(false);
 		}
@@ -210,12 +252,16 @@ function CommentCard({
 				thread.state === "resolved" ? "opacity-65" : ""
 			} ${active ? "bg-brand-subtle/40" : "hover:bg-surface-2/40"}`}
 		>
-			<header className="mb-1.5 flex items-center gap-2">
+			<header className="mb-1.5 flex items-center gap-1.5">
 				<button
 					type="button"
 					onClick={onJump}
 					className={`flex size-5 shrink-0 items-center justify-center rounded-full font-mono text-[10px] font-semibold text-white ${
-						thread.state === "resolved" ? "bg-faint" : "bg-brand"
+						thread.state === "resolved"
+							? "bg-faint"
+							: thread.answered
+								? "bg-success"
+								: "bg-brand"
 					}`}
 					title="Jump to pin"
 				>
@@ -229,20 +275,74 @@ function CommentCard({
 					{showSlideBadge && slideIdx >= 0 ? `S${slideIdx + 1} · ` : ""}
 					{targetLabel}
 				</button>
-				{thread.anchor.animation ? (
-					<span className="shrink-0 rounded bg-surface-3 px-1.5 py-0.5 font-mono text-[10px] text-foreground-2">
-						Step {thread.anchor.animation.step}/{thread.anchor.animation.totalSteps}
+				{thread.orphaned ? (
+					<span
+						title="Target slide or element no longer exists; cannot be sent"
+						className="inline-flex shrink-0 items-center gap-0.5 rounded bg-warning-subtle px-1 py-0.5 font-mono text-[9px] font-semibold text-warning uppercase"
+					>
+						<AlertTriangle className="size-2.5" /> orphan
+					</span>
+				) : null}
+				{thread.sent ? (
+					<span className="shrink-0 rounded bg-brand-subtle px-1 py-0.5 font-mono text-[9px] font-semibold text-brand uppercase">
+						sent
+					</span>
+				) : null}
+				{thread.answered ? (
+					<span className="shrink-0 rounded bg-success-subtle px-1 py-0.5 font-mono text-[9px] font-semibold text-success uppercase">
+						answered
 					</span>
 				) : null}
 			</header>
 
-			<p className="whitespace-pre-wrap text-[13px] text-foreground">{thread.body}</p>
+			{primaryAnchor?.animation ? (
+				<div className="mb-1 font-mono text-[10px] text-muted-foreground">
+					Step {primaryAnchor.animation.step}
+					{primaryAnchor.animation.totalSteps
+						? `/${primaryAnchor.animation.totalSteps}`
+						: ""}{" "}
+					· {primaryAnchor.animation.timeMs}ms
+				</div>
+			) : null}
+
+			{editing ? (
+				<form onSubmit={handleSaveEdit} className="space-y-1.5">
+					<textarea
+						autoFocus
+						rows={2}
+						value={editDraft}
+						onChange={(e) => setEditDraft(e.target.value)}
+						className="w-full resize-none rounded border border-input bg-surface-2 px-2 py-1 text-xs text-foreground focus:border-brand focus:outline-none"
+					/>
+					<div className="flex items-center justify-end gap-1">
+						<button
+							type="button"
+							onClick={() => {
+								setEditing(false);
+								setEditDraft(thread.body);
+							}}
+							className="rounded px-2 py-0.5 text-[11px] text-muted-foreground hover:bg-surface-2"
+						>
+							Cancel
+						</button>
+						<button
+							type="submit"
+							disabled={busy || !editDraft.trim()}
+							className="rounded bg-primary px-2 py-0.5 text-[11px] font-medium text-primary-foreground"
+						>
+							Save
+						</button>
+					</div>
+				</form>
+			) : (
+				<p className="whitespace-pre-wrap text-[13px] text-foreground">{thread.body}</p>
+			)}
 
 			{thread.replies.map((r) => (
 				<div
 					key={r.id}
 					className={`mt-1.5 border-l-2 pl-2 text-xs ${
-						r.author === "agent" ? "border-brand" : "border-border-strong"
+						r.author === "agent" ? "border-success" : "border-border-strong"
 					}`}
 				>
 					<span className="font-mono text-[10px] text-faint uppercase">
@@ -252,12 +352,22 @@ function CommentCard({
 				</div>
 			))}
 
-			<form onSubmit={handleReply} className="mt-2 flex items-center gap-1">
+			<form
+				onSubmit={(e) => {
+					e.preventDefault();
+					void handleReply(true);
+				}}
+				className="mt-2 flex items-center gap-1"
+			>
 				<input
 					type="text"
 					value={reply}
 					onChange={(e) => setReply(e.target.value)}
-					placeholder="Add follow-up…"
+					placeholder={
+						thread.state === "resolved"
+							? "Reply to reopen…"
+							: "Reply (Enter sends & copies)…"
+					}
 					className="min-w-0 flex-1 rounded border border-input bg-surface-2 px-2 py-1 text-xs text-foreground placeholder:text-muted-foreground focus:border-brand focus:outline-none"
 				/>
 				{reply.trim() ? (
@@ -265,7 +375,7 @@ function CommentCard({
 						type="submit"
 						disabled={busy}
 						className="rounded bg-primary p-1.5 text-primary-foreground hover:opacity-90"
-						title="Send reply"
+						title="Reply & copy"
 					>
 						<Send className="size-3" />
 					</button>
@@ -275,10 +385,30 @@ function CommentCard({
 			<div className="mt-1.5 flex items-center gap-1">
 				<button
 					type="button"
+					disabled={thread.orphaned}
+					onClick={() => void onResend()}
+					className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium text-brand hover:bg-brand-subtle disabled:opacity-40"
+				>
+					<Send className="size-3" /> Resend
+				</button>
+				<button
+					type="button"
+					disabled={thread.orphaned}
 					onClick={() => void onCopy()}
-					className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium text-brand hover:bg-brand-subtle"
+					className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-muted-foreground hover:bg-surface-2 hover:text-foreground disabled:opacity-40"
 				>
 					<Copy className="size-3" /> Copy
+				</button>
+				<button
+					type="button"
+					onClick={() => {
+						setEditDraft(thread.body);
+						setEditing((v) => !v);
+					}}
+					className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-muted-foreground hover:bg-surface-2 hover:text-foreground"
+					title="Edit comment"
+				>
+					<Pencil className="size-3" />
 				</button>
 				<button
 					type="button"

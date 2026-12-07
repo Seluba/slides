@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { McpServer, ResourceTemplate } from "@modelcontextprotocol/sdk/server/mcp.js";
 import {
 	BOUNDS,
 	BUNDLED_FONTS,
@@ -10,16 +10,19 @@ import {
 	PRESET_NAMES,
 	SLIDE_ICONS,
 	THEME_PRESETS,
-	applyOps,
+	availableFonts,
 	deckOp,
 	emptySlide,
-	parseSlideHtml,
 	serializeSlide,
-	themeColors,
 } from "@slides/deck-model";
 import {
+	CommentService,
+	DeckEventBus,
+	DeckService,
 	DeckStore,
+	type DeckWatcher,
 	MAX_ANIMATE_OPS,
+	SLIDES_MCP_INSTRUCTIONS,
 	SLIDES_REFERENCE_TOPICS,
 	StoreError,
 	animateOp,
@@ -31,14 +34,31 @@ import {
 	exportPdf,
 	exportSlidePng,
 	exportStandaloneHtml,
+	formatCommentsHandoff,
 	getSharedRenderer,
 	lowerAnimateOps,
+	readActiveView,
 	readSlidesReference,
 	renderChartPng,
+	resolveDeckTheme,
 	sanitizeSvg,
 	slugify,
+	swapColorOps,
+	themePatch,
+	themeSource,
+	toErrorEnvelope,
 } from "@slides/deck-store";
 import { z } from "zod";
+
+export interface SlidesMcpOptions {
+	workspaceRoot: string;
+	store?: DeckStore;
+	events?: DeckEventBus;
+	watcher?: DeckWatcher;
+	service?: DeckService;
+	comments?: CommentService;
+	sessionId?: string;
+}
 
 function okJson(data: unknown) {
 	return {
@@ -46,21 +66,16 @@ function okJson(data: unknown) {
 	};
 }
 
-function errJson(code: string, message: string, details?: Record<string, unknown>) {
+function handleError(err: unknown) {
 	return {
 		isError: true,
 		content: [
 			{
 				type: "text" as const,
-				text: JSON.stringify({ ok: false, error: code, message, ...(details ?? {}) }, null, 2),
+				text: JSON.stringify(toErrorEnvelope(err), null, 2),
 			},
 		],
 	};
-}
-
-function handleError(e: unknown) {
-	if (e instanceof StoreError) return errJson(e.code, e.message, e.details);
-	return errJson("INTERNAL", e instanceof Error ? e.message : String(e));
 }
 
 function slideSummary(doc: DeckDocument, id: string, file?: string) {
@@ -77,19 +92,206 @@ function slideSummary(doc: DeckDocument, id: string, file?: string) {
 	};
 }
 
-export function createSlidesMcpServer(workspaceRoot: string) {
-	const store = new DeckStore(workspaceRoot);
-	const server = new McpServer({
-		name: "slides",
-		version: "0.1.0",
+const outlineOrderEntry = z.strictObject({
+	id: z.uuid().optional(),
+	key: z.string().min(1).max(64).optional(),
+	title: z.string().max(300).optional(),
+	skipped: z.boolean().optional(),
+});
+
+const outlineSectionEntry = z.strictObject({
+	id: z.uuid().optional(),
+	title: z.string().max(300),
+	description: z.string().max(1000).optional(),
+	startRef: z.string().min(1).max(64),
+});
+
+const reorderSectionEntry = z.strictObject({
+	id: z.uuid().optional(),
+	title: z.string().max(300),
+	description: z.string().max(1000).optional(),
+	startSlideId: z.uuid(),
+});
+
+export function createSlidesMcpServer(input: string | SlidesMcpOptions) {
+	const opts: SlidesMcpOptions = typeof input === "string" ? { workspaceRoot: input } : input;
+	const workspaceRoot = opts.workspaceRoot;
+	const store = opts.store ?? new DeckStore(workspaceRoot);
+	const events = opts.events ?? new DeckEventBus();
+	const watcher = opts.watcher;
+	const service = opts.service ?? new DeckService(store, events, watcher);
+	const comments = opts.comments ?? new CommentService(store, events);
+	const sessionId = opts.sessionId ?? randomUUID();
+
+	const server = new McpServer(
+		{
+			name: "slides",
+			version: "0.2.0",
+		},
+		{
+			instructions: SLIDES_MCP_INSTRUCTIONS,
+			capabilities: {
+				resources: {
+					subscribe: true,
+					listChanged: true,
+				},
+			},
+		},
+	);
+
+	// Propagate deck/comment changes to MCP resource-updated notifications (BASE_LAYER §8, N6)
+	const unsubscribeEvents = events.subscribeAll((evt) => {
+		if (!server.isConnected()) return;
+		void (async () => {
+			try {
+				const slug = await store.resolveDeckSlug(evt.deckId).catch(() => evt.deckId);
+				if (evt.kind === "comment.changed") {
+					await server.server
+						.sendResourceUpdated({ uri: `slides://decks/${slug}/comments` })
+						.catch(() => {});
+					await server.server
+						.sendResourceUpdated({
+							uri: `slides://decks/${slug}/comments/${evt.payload.commentId}`,
+						})
+						.catch(() => {});
+				} else if (evt.kind === "deck.changed") {
+					await server.server
+						.sendResourceUpdated({ uri: `slides://decks/${slug}/comments` })
+						.catch(() => {});
+				}
+			} catch {
+				// Best-effort notification
+			}
+		})();
 	});
 
-	// 1. Reference guidance
+	// --- MCP Resources (BASE_LAYER §7, §13.2, N6, N8) ---
+
+	server.registerResource(
+		"active-view",
+		"slides://view",
+		{
+			title: "Active Viewer State",
+			description:
+				"Live view context from the open local viewer or presenter (deck, slideId, selection, mode, animation step, openThreadId), or { connected: false, view: null } when no viewer heartbeat is active.",
+			mimeType: "application/json",
+		},
+		async (uri) => {
+			const active = await readActiveView(workspaceRoot);
+			return {
+				contents: [
+					{
+						uri: uri.href,
+						mimeType: "application/json",
+						text: JSON.stringify(active, null, 2),
+					},
+				],
+			};
+		},
+	);
+
+	server.registerResource(
+		"deck-comments",
+		new ResourceTemplate("slides://decks/{deck}/comments", {
+			list: async () => {
+				const decks = await store.listDecks();
+				return {
+					resources: decks.map((d) => ({
+						uri: `slides://decks/${d.slug}/comments`,
+						name: `${d.slug}-comments`,
+						title: `Open comments for ${d.title}`,
+						mimeType: "text/plain",
+					})),
+				};
+			},
+		}),
+		{
+			title: "Deck Open Comments Hand-off",
+			description:
+				"Formatted §7 hand-off prompt for all open, non-orphaned review comments on a deck.",
+			mimeType: "text/plain",
+		},
+		async (uri, variables) => {
+			const deck = String(variables.deck ?? "");
+			const { loaded, threads } = await comments.list(deck, { state: "open" });
+			const active = threads.filter((t) => !t.orphaned);
+			const text =
+				active.length > 0
+					? formatCommentsHandoff(loaded, active)
+					: `[Slide comments]\nDeck: decks/${loaded.slug} (id ${loaded.doc.id}) (rev ${loaded.rev})\nComment threads: 0\n\nNo open comments.`;
+			return {
+				contents: [{ uri: uri.href, mimeType: "text/plain", text }],
+			};
+		},
+	);
+
+	server.registerResource(
+		"deck-comment-thread",
+		new ResourceTemplate("slides://decks/{deck}/comments/{id}", { list: undefined }),
+		{
+			title: "Single Comment Thread Hand-off",
+			description: "Formatted §7 hand-off prompt for a single review comment thread.",
+			mimeType: "text/plain",
+		},
+		async (uri, variables) => {
+			const deck = String(variables.deck ?? "");
+			const id = String(variables.id ?? "");
+			const { loaded, threads } = await comments.list(deck, { state: "all" });
+			const found = threads.find((t) => t.id === id);
+			if (!found) {
+				throw new StoreError("NOT_FOUND", `Comment ${id} not found in deck "${deck}"`);
+			}
+			const text = formatCommentsHandoff(loaded, [found]);
+			return {
+				contents: [{ uri: uri.href, mimeType: "text/plain", text }],
+			};
+		},
+	);
+
+	// --- MCP Prompt (BASE_LAYER §7, N6) ---
+
+	server.registerPrompt(
+		"address_comments",
+		{
+			title: "Address Open Slide Comments",
+			description:
+				"Record an mcp-prompt submission on open review comments for a deck and return the §7 hand-off prompt.",
+			argsSchema: {
+				deck: z.string().min(1).describe("Deck slug or UUID"),
+			},
+		},
+		async ({ deck }) => {
+			const { loaded, threads, handoff } = await comments.submit(deck, {
+				via: "mcp-prompt",
+			});
+			service.sealAgentGroup(loaded.doc.id);
+			const text =
+				threads.length > 0
+					? handoff
+					: `No open non-orphaned comments found in deck "${loaded.slug}" (rev ${loaded.rev}).`;
+			return {
+				description: `Address ${threads.length} open comment thread(s) in ${loaded.slug}`,
+				messages: [
+					{
+						role: "user",
+						content: {
+							type: "text",
+							text,
+						},
+					},
+				],
+			};
+		},
+	);
+
+	// --- Tools (BASE_LAYER §6) ---
+
+	// 1. slides_reference
 	server.registerTool(
 		"slides_reference",
 		{
 			title: "Slides Reference Guide",
-			description: `Load detailed authoring, layout, typography, diagram, chart, local media, table, or animation reference guidance before writing slides or animations. Topics: ${SLIDES_REFERENCE_TOPICS.join(", ")}.`,
+			description: `Load detailed guide-core authoring, layout, typography, diagram, chart, local media, table, or animation guidance. Topics: ${SLIDES_REFERENCE_TOPICS.join(", ")}.`,
 			inputSchema: {
 				topic: z.enum(SLIDES_REFERENCE_TOPICS),
 			},
@@ -99,12 +301,13 @@ export function createSlidesMcpServer(workspaceRoot: string) {
 		}),
 	);
 
-	// 2. List decks
+	// 2. decks_list
 	server.registerTool(
 		"decks_list",
 		{
 			title: "List Decks",
-			description: "List all local slide decks under decks/ with their slugs, titles, slide counts, themes, and open comment counts.",
+			description:
+				"List all local slide decks under decks/ with their ids, slugs, titles, slide counts, themes, and open comment counts.",
 			inputSchema: {},
 		},
 		async () => {
@@ -117,7 +320,7 @@ export function createSlidesMcpServer(workspaceRoot: string) {
 		},
 	);
 
-	// 3. Create deck
+	// 3. deck_create
 	server.registerTool(
 		"deck_create",
 		{
@@ -125,18 +328,26 @@ export function createSlidesMcpServer(workspaceRoot: string) {
 			description: `Create a new local HTML slide deck folder under decks/<slug>/. Presets: ${Object.keys(THEME_PRESETS).join(", ")}.`,
 			inputSchema: {
 				title: z.string().min(1).max(300),
-				slug: z.string().min(1).max(64).optional().describe("Folder name under decks/ (defaults to slugified title)."),
+				slug: z
+					.string()
+					.min(1)
+					.max(64)
+					.optional()
+					.describe("Folder name under decks/ (defaults to slugified title)."),
 				preset: z.enum(["paper", "ink", "ocean", "sand"]).default("paper"),
 			},
 		},
 		async ({ title, slug, preset }) => {
 			try {
 				const loaded = await store.createDeck({ title, slug, preset });
+				service.rememberRev(loaded);
 				return okJson({
 					ok: true,
+					id: loaded.doc.id,
 					slug: loaded.slug,
 					dir: loaded.dir,
 					rev: loaded.rev,
+					order: loaded.doc.slideOrder,
 					slides: loaded.doc.slideOrder.map((id) =>
 						slideSummary(loaded.doc, id, loaded.slideFiles[id]),
 					),
@@ -147,34 +358,49 @@ export function createSlidesMcpServer(workspaceRoot: string) {
 		},
 	);
 
-	// 4. Deck get
+	// 4. deck_get
 	server.registerTool(
 		"deck_get",
 		{
 			title: "Get Deck Overview",
-			description: "Inspect a deck's metadata, theme, available bundled fonts, Lucide icon names count, sections, slide list (with ids, filenames, element counts, animation step counts), and open comment count.",
+			description:
+				"Inspect a deck's metadata, rev, theme, available bundled fonts, sections, slide list (paginated via cursor/limit), open comment count, and any warnings. Accepts deck slug or UUID.",
 			inputSchema: {
-				deck: z.string().describe("Deck slug (folder name under decks/)."),
+				deck: z.string().describe("Deck slug or UUID."),
+				cursor: z.number().int().min(0).default(0),
+				limit: z.number().int().min(1).max(100).default(100),
 			},
 		},
-		async ({ deck }) => {
+		async ({ deck, cursor, limit }) => {
 			try {
-				const loaded = await store.loadDeck(deck);
-				const comments = await store.loadComments(deck);
+				const loaded = await service.load(deck);
+				const allComments = await store.loadCommentsBySlug(loaded.slug);
+				const totalSlides = loaded.doc.slideOrder.length;
+				const slice = loaded.doc.slideOrder.slice(cursor, cursor + limit);
+				const nextCursor = cursor + slice.length < totalSlides ? cursor + slice.length : null;
 				return okJson({
 					ok: true,
+					id: loaded.doc.id,
 					slug: loaded.slug,
 					dir: loaded.dir,
 					rev: loaded.rev,
 					title: loaded.doc.title,
 					theme: loaded.doc.theme,
-					fonts: BUNDLED_FONTS.map((f) => ({ fontId: f.fontId, family: f.family, generic: f.generic })),
+					faces: loaded.doc.faces,
+					fonts: BUNDLED_FONTS.map((f) => ({
+						fontId: f.fontId,
+						family: f.family,
+						generic: f.generic,
+					})),
 					iconSampleCount: SLIDE_ICONS.length,
 					sections: loaded.doc.sections,
-					slides: loaded.doc.slideOrder.map((id) =>
-						slideSummary(loaded.doc, id, loaded.slideFiles[id]),
-					),
-					openComments: comments.filter((c) => c.state === "open").length,
+					thumbnailSlideId: loaded.doc.thumbnailSlideId ?? null,
+					order: loaded.doc.slideOrder,
+					totalSlides,
+					nextCursor,
+					slides: slice.map((id) => slideSummary(loaded.doc, id, loaded.slideFiles[id])),
+					openComments: allComments.filter((c) => c.state === "open").length,
+					...(loaded.warnings.length ? { warnings: loaded.warnings } : {}),
 				});
 			} catch (e) {
 				return handleError(e);
@@ -182,154 +408,194 @@ export function createSlidesMcpServer(workspaceRoot: string) {
 		},
 	);
 
-	// 5. Deck set outline
+	// 5. deck_set_outline (BASE_LAYER §6)
 	server.registerTool(
 		"deck_set_outline",
 		{
 			title: "Set Deck Outline",
-			description: "Create, rename, or reorder slides and sections in a deck in one atomic operation. Existing slides named by id keep their HTML content; slides without an id are created blank.",
+			description:
+				"Add, rename, or reorder slides and sections in one atomic operation. This is the only way to add new slides (via `key` entries, which reserve pending slots and return `keys: { [key]: uuid }`). Every existing slide MUST appear in `order` (missing one returns VALIDATION). Requires `baseRev`.",
 			inputSchema: {
 				deck: z.string(),
+				requestId: z.string().min(1).max(120).optional(),
+				baseRev: z.string().min(1),
 				title: z.string().min(1).max(300).optional(),
-				slides: z
-					.array(
-						z.object({
-							id: z.uuid().optional(),
-							title: z.string().max(300),
-							skipped: z.boolean().optional(),
-						}),
-					)
-					.min(1)
-					.max(100),
-				sections: z
-					.array(
-						z.object({
-							id: z.uuid().optional(),
-							title: z.string().max(300),
-							startIndex: z.number().int().min(0),
-						}),
-					)
-					.optional(),
+				order: z.array(outlineOrderEntry).min(1).max(100),
+				sections: z.array(outlineSectionEntry).optional(),
+				thumbnailSlideId: z.string().min(1).max(64).nullable().optional(),
 			},
 		},
-		async ({ deck, title, slides, sections }) => {
+		async (args) => {
 			try {
-				const loaded = await store.loadDeck(deck);
-				const nextDoc: DeckDocument = structuredClone(loaded.doc);
-				if (title !== undefined) nextDoc.title = title;
-				const nextOrder: string[] = [];
-				const nextSlides: DeckDocument["slides"] = {};
-				for (const item of slides) {
-					if (item.id && loaded.doc.slides[item.id]) {
-						const prev = structuredClone(loaded.doc.slides[item.id]!);
-						prev.title = item.title;
-						if (item.skipped !== undefined) prev.skipped = item.skipped;
-						nextSlides[item.id] = prev;
-						nextOrder.push(item.id);
+				const { deck, requestId, baseRev, title, order, sections, thumbnailSlideId } = args;
+				const hashInput = { deck, baseRev, title, order, sections, thumbnailSlideId };
+				const replayed = service.checkReceipt<Record<string, unknown>>(
+					requestId,
+					"deck_set_outline",
+					hashInput,
+				);
+				if (replayed) return okJson({ ...replayed, replayed: true });
+
+				const loaded = await service.load(deck);
+				service.assertBaseRev(loaded, baseRev);
+
+				const seenIds = new Set<string>();
+				const seenKeys = new Set<string>();
+				const keys: Record<string, string> = {};
+				const resolvedOrder: string[] = [];
+				const ops: DeckOp[] = [];
+
+				for (let i = 0; i < order.length; i++) {
+					const entry = order[i]!;
+					const hasId = entry.id !== undefined;
+					const hasKey = entry.key !== undefined;
+					if (hasId === hasKey) {
+						throw new StoreError(
+							"VALIDATION",
+							`order[${i}] must provide exactly one of id or key`,
+						);
+					}
+					if (hasId) {
+						const id = entry.id!;
+						if (!loaded.doc.slides[id]) {
+							throw new StoreError("NOT_FOUND", `Slide ${id} not found in deck "${deck}"`);
+						}
+						if (seenIds.has(id)) {
+							throw new StoreError("VALIDATION", `Duplicate slide id ${id} in order`);
+						}
+						seenIds.add(id);
+						resolvedOrder.push(id);
+						const existing = loaded.doc.slides[id]!;
+						const slideChanges: Record<string, unknown> = {};
+						if (entry.title !== undefined && entry.title !== existing.title) {
+							slideChanges.title = entry.title;
+						}
+						if (entry.skipped !== undefined && entry.skipped !== existing.skipped) {
+							slideChanges.skipped = entry.skipped;
+						}
+						if (Object.keys(slideChanges).length > 0) {
+							ops.push({
+								type: "slide.set",
+								slideId: id,
+								changes: slideChanges as Extract<DeckOp, { type: "slide.set" }>["changes"],
+							});
+						}
 					} else {
-						const id = item.id ?? randomUUID();
-						const blank = emptySlide(id, item.title, "ready");
-						blank.background = structuredClone(nextDoc.theme.background);
-						if (item.skipped !== undefined) blank.skipped = item.skipped;
-						nextSlides[id] = blank;
-						nextOrder.push(id);
+						const key = entry.key!;
+						if (seenKeys.has(key)) {
+							throw new StoreError("VALIDATION", `Duplicate key "${key}" in order`);
+						}
+						if (!entry.title || !entry.title.trim()) {
+							throw new StoreError(
+								"VALIDATION",
+								`order[${i}] with key "${key}" requires a non-empty title`,
+							);
+						}
+						seenKeys.add(key);
+						const newId = randomUUID();
+						keys[key] = newId;
+						resolvedOrder.push(newId);
+						const blank = emptySlide(newId, entry.title, "pending");
+						blank.background = structuredClone(loaded.doc.theme.background);
+						if (entry.skipped !== undefined) blank.skipped = entry.skipped;
+						ops.push({ type: "slide.insert", slide: blank, beforeId: null });
 					}
 				}
-				nextDoc.slideOrder = nextOrder;
-				nextDoc.slides = nextSlides;
+
+				const missing = loaded.doc.slideOrder.filter((id) => !seenIds.has(id));
+				if (missing.length > 0) {
+					throw new StoreError(
+						"VALIDATION",
+						`deck_set_outline must include every existing slide (missing: ${missing.join(", ")}). Use slides_remove to delete slides.`,
+						{ missingSlideIds: missing },
+					);
+				}
+
+				ops.push({ type: "slides.order", ids: resolvedOrder });
+
+				const resolveRef = (ref: string, field: string): string => {
+					if (keys[ref]) return keys[ref]!;
+					if (seenIds.has(ref)) return ref;
+					throw new StoreError("VALIDATION", `${field} "${ref}" does not match any id or key in order`);
+				};
+
+				const deckChanges: Record<string, unknown> = {};
+				if (title !== undefined && title !== loaded.doc.title) deckChanges.title = title;
 				if (sections !== undefined) {
-					nextDoc.sections = sections
-						.filter((s) => nextOrder[s.startIndex])
-						.map((s) => ({
-							id: s.id ?? randomUUID(),
-							title: s.title,
-							description: "",
-							startSlideId: nextOrder[s.startIndex]!,
-						}));
-				} else {
-					nextDoc.sections = nextDoc.sections.filter((s) => nextSlides[s.startSlideId]);
+					deckChanges.sections = sections.map((s, idx) => ({
+						id: s.id ?? randomUUID(),
+						title: s.title,
+						description: s.description ?? "",
+						startSlideId: resolveRef(s.startRef, `sections[${idx}].startRef`),
+					}));
 				}
-				const saved = await store.saveDeck(deck, nextDoc, { preserveFiles: loaded.slideFiles });
-				return okJson({
-					ok: true,
-					rev: saved.rev,
-					slides: saved.doc.slideOrder.map((id) =>
-						slideSummary(saved.doc, id, saved.slideFiles[id]),
-					),
+				if (thumbnailSlideId !== undefined) {
+					deckChanges.thumbnailSlideId =
+						thumbnailSlideId === null
+							? null
+							: resolveRef(thumbnailSlideId, "thumbnailSlideId");
+				}
+				if (Object.keys(deckChanges).length > 0) {
+					ops.push({
+						type: "deck.set",
+						changes: deckChanges as Extract<DeckOp, { type: "deck.set" }>["changes"],
+					});
+				}
+
+				const res = await service.applyCommand({
+					deck,
+					baseRev,
+					tool: "deck_set_outline",
+					ops,
+					label: "Set deck outline",
+					actor: "agent",
+					sessionId,
 				});
+
+				const payload = {
+					ok: true,
+					rev: res.rev,
+					keys,
+					order: res.loaded.doc.slideOrder,
+					slides: res.loaded.doc.slideOrder.map((id) =>
+						slideSummary(res.loaded.doc, id, res.loaded.slideFiles[id]),
+					),
+				};
+				service.saveReceipt(requestId, "deck_set_outline", hashInput, payload);
+				return okJson(payload);
 			} catch (e) {
 				return handleError(e);
 			}
 		},
 	);
 
-	// 6. Theme apply
-	server.registerTool(
-		"theme_apply",
-		{
-			title: "Apply Deck Theme",
-			description: "Switch a deck to a preset theme (paper, ink, ocean, sand) and/or override specific color tokens or heading/body fontIds.",
-			inputSchema: {
-				deck: z.string(),
-				preset: z.enum(["paper", "ink", "ocean", "sand"]).optional(),
-				name: z.string().max(120).optional(),
-				colors: themeColors.partial().optional(),
-				fonts: z
-					.object({
-						heading: z.string().min(1).max(64).optional(),
-						body: z.string().min(1).max(64).optional(),
-						mono: z.string().min(1).max(64).optional(),
-					})
-					.optional(),
-			},
-		},
-		async ({ deck, preset, name, colors, fonts }) => {
-			try {
-				const loaded = await store.loadDeck(deck);
-				const base = preset
-					? structuredClone(THEME_PRESETS[preset]!)
-					: structuredClone(loaded.doc.theme);
-				if (name) base.name = name;
-				if (colors) base.colors = { ...base.colors, ...colors };
-				if (fonts) {
-					for (const [k, v] of Object.entries(fonts)) {
-						if (v) base.fonts[k] = v;
-					}
-				}
-				const { doc: nextDoc } = applyOps(loaded.doc, [
-					{ type: "deck.set", changes: { theme: base } },
-				]);
-				const saved = await store.saveDeck(deck, nextDoc, { preserveFiles: loaded.slideFiles });
-				return okJson({ ok: true, rev: saved.rev, theme: saved.doc.theme });
-			} catch (e) {
-				return handleError(e);
-			}
-		},
-	);
-
-	// 7. Slides read
+	// 6. slides_read (BASE_LAYER §6: ids 1..3)
 	server.registerTool(
 		"slides_read",
 		{
 			title: "Read Slides HTML",
-			description: "Read up to 5 slides as canonical slider-html/1 markup along with animation steps summary, warnings, filename, and metadata.",
+			description:
+				"Read 1–3 slides as canonical slider-html/1 markup along with rev, animation steps summary, warnings, filename, and metadata.",
 			inputSchema: {
 				deck: z.string(),
-				slideIds: z.array(z.uuid()).min(1).max(5).describe("Slide UUIDs from deck_get."),
+				ids: z.array(z.uuid()).min(1).max(3).describe("1–3 slide UUIDs from deck_get."),
 			},
 		},
-		async ({ deck, slideIds }) => {
+		async ({ deck, ids }) => {
 			try {
-				const loaded = await store.loadDeck(deck);
+				const loaded = await service.load(deck);
 				const slides = [];
-				for (const id of slideIds) {
+				for (const id of ids) {
 					const slide = loaded.doc.slides[id];
-					if (!slide) return errJson("NOT_FOUND", `Slide ${id} not found in deck "${deck}"`);
+					if (!slide) {
+						throw new StoreError("NOT_FOUND", `Slide ${id} not found in deck "${deck}"`);
+					}
 					slides.push({
 						id,
 						index: loaded.doc.slideOrder.indexOf(id) + 1,
 						file: loaded.slideFiles[id],
 						title: slide.title,
+						status: slide.status,
 						skipped: slide.skipped,
 						html: serializeSlide(slide, { doc: loaded.doc }),
 						...animationReadBack(slide),
@@ -342,76 +608,63 @@ export function createSlidesMcpServer(workspaceRoot: string) {
 		},
 	);
 
-	// 8. Slides write
+	// 7. slides_write (BASE_LAYER §6: existing slides only, 1..3, format slider-html/1, baseRev)
 	server.registerTool(
 		"slides_write",
 		{
 			title: "Write Slides HTML",
-			description: `Write (replace or insert) 1 to 5 slides using slider-html/1 markup. Each slide is a single <section id="UUID" data-slider-format="1" style="...">…</section> with an optional final <aside>speaker notes</aside>. Omitting data-clips on an element whose data-id matches the existing slide preserves its keyframe clips; pass data-clips="" to clear. Returns minted/final element ids, preservedClips, and animation steps.`,
+			description:
+				"Replace 1–3 existing slides using slider-html/1 markup. Slides must already exist (add new slots with deck_set_outline first). Sets status to 'ready' while preserving manifest title and skipped. Slide-scoped CAS on baseRev.",
 			inputSchema: {
 				deck: z.string(),
+				requestId: z.string().min(1).max(120).optional(),
+				baseRev: z.string().min(1),
+				format: z.literal("slider-html/1").default("slider-html/1"),
 				slides: z
 					.array(
-						z.object({
-							id: z.uuid().optional().describe("Existing slide UUID to replace, or omit to insert a new slide."),
-							title: z.string().max(300).optional(),
+						z.strictObject({
+							id: z.uuid(),
 							html: z.string().min(1),
-							insertAt: z.number().int().min(0).optional().describe("0-based insertion index for a new slide (defaults to end)."),
 						}),
 					)
 					.min(1)
-					.max(5),
+					.max(3),
 			},
 		},
-		async ({ deck, slides }) => {
+		async ({ deck, requestId, baseRev, format, slides }) => {
 			try {
-				const loaded = await store.loadDeck(deck);
-				const nextDoc: DeckDocument = structuredClone(loaded.doc);
-				const written = [];
-				for (const item of slides) {
-					const slideId = item.id ?? randomUUID();
-					const existing = nextDoc.slides[slideId];
-					const parsed = parseSlideHtml(item.html, {
-						doc: nextDoc,
-						slideId,
-						existing,
-						newId: () => randomUUID(),
-					});
-					if (!parsed.ok) {
-						return errJson("VALIDATION", `Invalid slider-html/1 for slide ${slideId}`, {
-							slideId,
-							diagnostics: parsed.diagnostics,
-						});
-					}
-					const nextSlide = {
-						...parsed.slide,
-						title: item.title ?? existing?.title ?? parsed.slide.title,
-						status: "ready" as const,
-						skipped: existing?.skipped ?? false,
-					};
-					nextDoc.slides[slideId] = nextSlide;
-					if (!existing) {
-						const pos =
-							item.insertAt !== undefined
-								? Math.max(0, Math.min(nextDoc.slideOrder.length, item.insertAt))
-								: nextDoc.slideOrder.length;
-						nextDoc.slideOrder.splice(pos, 0, slideId);
-					}
-					written.push({
-						id: slideId,
-						title: nextSlide.title,
-						created: !existing,
-						elementIds: Object.keys(nextSlide.elements),
-						preservedClips: parsed.preservedClips,
-						parseWarnings: parsed.warnings,
-						...animationReadBack(nextSlide),
-					});
+				const targetIds = slides.map((s) => s.id);
+				if (new Set(targetIds).size !== targetIds.length) {
+					throw new StoreError("VALIDATION", "slides_write received duplicate slide ids");
 				}
-				const saved = await store.saveDeck(deck, nextDoc, { preserveFiles: loaded.slideFiles });
+				const res = await service.applyCommand({
+					deck,
+					baseRev,
+					requestId,
+					tool: "slides_write",
+					replaceSlides: slides,
+					label: `Write ${slides.length} slide${slides.length === 1 ? "" : "s"} (${format})`,
+					actor: "agent",
+					sessionId,
+					targetSlideIds: targetIds,
+				});
 				return okJson({
 					ok: true,
-					rev: saved.rev,
-					written: written.map((w) => ({ ...w, file: saved.slideFiles[w.id] })),
+					rev: res.rev,
+					replayed: res.replayed,
+					written: targetIds.map((id) => {
+						const slide = res.loaded.doc.slides[id]!;
+						return {
+							id,
+							file: res.loaded.slideFiles[id],
+							title: slide.title,
+							status: slide.status,
+							elementIds: Object.keys(slide.elements),
+							preservedClips: res.preservedClips?.[id] ?? [],
+							...animationReadBack(slide),
+						};
+					}),
+					...(res.parseWarnings?.length ? { parseWarnings: res.parseWarnings } : {}),
 				});
 			} catch (e) {
 				return handleError(e);
@@ -419,26 +672,49 @@ export function createSlidesMcpServer(workspaceRoot: string) {
 		},
 	);
 
-	// 9. Slide patch (DeckOp)
+	// 8. slide_patch (BASE_LAYER §6: single slide `id`, baseRev, ops 1..200)
 	server.registerTool(
 		"slide_patch",
 		{
-			title: "Patch Slide Elements",
-			description: "Apply targeted DeckOp operations (element.set, element.insert, element.remove, slide.set, table.cell.set, etc.) to a deck without rewriting full HTML.",
+			title: "Patch Single Slide",
+			description:
+				"Apply targeted DeckOp operations (1–200) to a single slide without rewriting full HTML. Any op targeting another slide or deck-level metadata fails with VALIDATION. Slide-scoped CAS on baseRev.",
 			inputSchema: {
 				deck: z.string(),
+				requestId: z.string().min(1).max(120).optional(),
+				baseRev: z.string().min(1),
+				id: z.uuid(),
 				ops: z.array(deckOp).min(1).max(200),
 			},
 		},
-		async ({ deck, ops }) => {
+		async ({ deck, requestId, baseRev, id, ops }) => {
 			try {
-				const loaded = await store.loadDeck(deck);
-				const applied = applyOps(loaded.doc, ops as DeckOp[]);
-				const saved = await store.saveDeck(deck, applied.doc, { preserveFiles: loaded.slideFiles });
+				for (let i = 0; i < ops.length; i++) {
+					const op = ops[i]!;
+					if (!("slideId" in op) || op.slideId !== id) {
+						throw new StoreError(
+							"VALIDATION",
+							`ops[${i}] (${op.type}) must target slide ${id}`,
+							{ opIndex: i, expectedSlideId: id },
+						);
+					}
+				}
+				const res = await service.applyCommand({
+					deck,
+					baseRev,
+					requestId,
+					tool: "slide_patch",
+					ops: ops as DeckOp[],
+					label: `Patch slide ${id.slice(0, 8)}`,
+					actor: "agent",
+					sessionId,
+					targetSlideIds: [id],
+				});
 				return okJson({
 					ok: true,
-					rev: saved.rev,
-					changedSlideIds: applied.changedSlideIds,
+					rev: res.rev,
+					replayed: res.replayed,
+					changedSlideIds: res.changedSlideIds,
 				});
 			} catch (e) {
 				return handleError(e);
@@ -446,27 +722,38 @@ export function createSlidesMcpServer(workspaceRoot: string) {
 		},
 	);
 
-	// 10. Remove / reorder slides
+	// 9. slides_remove (BASE_LAYER §6: ids, strict baseRev)
 	server.registerTool(
 		"slides_remove",
 		{
 			title: "Remove Slides",
-			description: "Delete one or more slides from a deck by UUID.",
+			description: "Delete one or more slides from a deck by UUID. Strict CAS on baseRev.",
 			inputSchema: {
 				deck: z.string(),
-				slideIds: z.array(z.uuid()).min(1).max(50),
+				requestId: z.string().min(1).max(120).optional(),
+				baseRev: z.string().min(1),
+				ids: z.array(z.uuid()).min(1).max(50),
 			},
 		},
-		async ({ deck, slideIds }) => {
+		async ({ deck, requestId, baseRev, ids }) => {
 			try {
-				const loaded = await store.loadDeck(deck);
-				const ops: DeckOp[] = slideIds.map((slideId) => ({ type: "slide.remove", slideId }));
-				const applied = applyOps(loaded.doc, ops);
-				const saved = await store.saveDeck(deck, applied.doc, { preserveFiles: loaded.slideFiles });
+				const ops: DeckOp[] = ids.map((slideId) => ({ type: "slide.remove", slideId }));
+				const res = await service.applyCommand({
+					deck,
+					baseRev,
+					requestId,
+					tool: "slides_remove",
+					ops,
+					label: `Remove ${ids.length} slide${ids.length === 1 ? "" : "s"}`,
+					actor: "agent",
+					sessionId,
+				});
 				return okJson({
 					ok: true,
-					rev: saved.rev,
-					remainingSlides: saved.doc.slideOrder.length,
+					rev: res.rev,
+					replayed: res.replayed,
+					remainingSlides: res.loaded.doc.slideOrder.length,
+					order: res.loaded.doc.slideOrder,
 				});
 			} catch (e) {
 				return handleError(e);
@@ -474,26 +761,54 @@ export function createSlidesMcpServer(workspaceRoot: string) {
 		},
 	);
 
+	// 10. slides_reorder (BASE_LAYER §6: order, optional sections, strict baseRev)
 	server.registerTool(
 		"slides_reorder",
 		{
 			title: "Reorder Slides",
-			description: "Set the exact slide order of a deck (must list every slide UUID in the deck exactly once).",
+			description:
+				"Set the exact slide order of a deck (must list every slide UUID exactly once) and optionally update sections. Strict CAS on baseRev.",
 			inputSchema: {
 				deck: z.string(),
-				slideOrder: z.array(z.uuid()).min(1),
+				requestId: z.string().min(1).max(120).optional(),
+				baseRev: z.string().min(1),
+				order: z.array(z.uuid()).min(1),
+				sections: z.array(reorderSectionEntry).optional(),
 			},
 		},
-		async ({ deck, slideOrder }) => {
+		async ({ deck, requestId, baseRev, order, sections }) => {
 			try {
-				const loaded = await store.loadDeck(deck);
-				const applied = applyOps(loaded.doc, [{ type: "slides.order", ids: slideOrder }]);
-				const saved = await store.saveDeck(deck, applied.doc, { preserveFiles: loaded.slideFiles });
+				const ops: DeckOp[] = [{ type: "slides.order", ids: order }];
+				if (sections !== undefined) {
+					ops.push({
+						type: "deck.set",
+						changes: {
+							sections: sections.map((s) => ({
+								id: s.id ?? randomUUID(),
+								title: s.title,
+								description: s.description ?? "",
+								startSlideId: s.startSlideId,
+							})),
+						},
+					});
+				}
+				const res = await service.applyCommand({
+					deck,
+					baseRev,
+					requestId,
+					tool: "slides_reorder",
+					ops,
+					label: "Reorder slides",
+					actor: "agent",
+					sessionId,
+				});
 				return okJson({
 					ok: true,
-					rev: saved.rev,
-					slides: saved.doc.slideOrder.map((id) =>
-						slideSummary(saved.doc, id, saved.slideFiles[id]),
+					rev: res.rev,
+					replayed: res.replayed,
+					order: res.loaded.doc.slideOrder,
+					slides: res.loaded.doc.slideOrder.map((id) =>
+						slideSummary(res.loaded.doc, id, res.loaded.slideFiles[id]),
 					),
 				});
 			} catch (e) {
@@ -502,46 +817,107 @@ export function createSlidesMcpServer(workspaceRoot: string) {
 		},
 	);
 
-	// 11. slide_animate — structured animation & keyframe choreography tool
+	// 11. slide_animate (BASE_LAYER §6: id, baseRev, slide-scoped CAS)
 	server.registerTool(
 		"slide_animate",
 		{
 			title: "Animate Slide Objects",
-			description: `Animate pinned (position:absolute) objects on one slide with structured atomic ops (≤${MAX_ANIMATE_OPS}). Read slides_reference("animation") first. Kinds: appear/disappear (builds: fade|rise|drop|left|right|scale|pop, durationMs 0..${BOUNDS.buildDurationMs}, delayMs 0..${BOUNDS.buildDelayMs}), preset (named recipes: ${PRESET_NAMES.join(", ")} with durationMs, delayMs, staggerMs, distance), keyframes (custom property tracks opacity|x|y|scale|rotation with linear|ease-in|ease-out|ease-in-out|step easings, upsert by property+timeMs), clear (builds|clips|both). Out-of-range values reject cleanly without clamping. Verify visually with slide_render_animation.`,
+			description: `Animate pinned (position:absolute) objects on one slide with structured atomic ops (≤${MAX_ANIMATE_OPS}). Kinds: appear/disappear (durationMs 0..${BOUNDS.buildDurationMs}, delayMs 0..${BOUNDS.buildDelayMs}), preset (${PRESET_NAMES.join(", ")}), keyframes (opacity|x|y|scale|rotation), clear (builds|clips|both). Slide-scoped CAS on baseRev.`,
 			inputSchema: {
 				deck: z.string(),
-				slideId: z.uuid(),
+				requestId: z.string().min(1).max(120).optional(),
+				baseRev: z.string().min(1),
+				id: z.uuid(),
 				ops: z.array(animateOp).min(1).max(MAX_ANIMATE_OPS),
 			},
 		},
-		async ({ deck, slideId, ops }) => {
+		async ({ deck, requestId, baseRev, id, ops }) => {
 			try {
-				const loaded = await store.loadDeck(deck);
-				const slide = loaded.doc.slides[slideId];
-				if (!slide) return errJson("NOT_FOUND", `Slide ${slideId} not found in deck "${deck}"`);
+				const hashInput = { deck, baseRev, id, ops };
+				const replayed = service.checkReceipt<Record<string, unknown>>(
+					requestId,
+					"slide_animate",
+					hashInput,
+				);
+				if (replayed) return okJson({ ...replayed, replayed: true });
+
+				const loaded = await service.load(deck);
+				service.assertBaseRev(loaded, baseRev, [id]);
+				const slide = loaded.doc.slides[id];
+				if (!slide) {
+					throw new StoreError("NOT_FOUND", `Slide ${id} not found in deck "${deck}"`);
+				}
 				const lowered = lowerAnimateOps(slide, ops, () => randomUUID());
 				if (!lowered.ok) {
-					return errJson(
+					throw new StoreError(
 						"VALIDATION",
 						`ops[${lowered.opIndex}] (${ops[lowered.opIndex]!.kind}): ${lowered.reason}`,
 						{ opIndex: lowered.opIndex },
 					);
 				}
 				if (lowered.ops.length === 0) {
-					return okJson({
+					const payload = {
 						ok: true,
 						rev: loaded.rev,
 						changed: false,
 						...animationReadBack(slide),
-					});
+					};
+					service.saveReceipt(requestId, "slide_animate", hashInput, payload);
+					return okJson(payload);
 				}
-				const applied = applyOps(loaded.doc, lowered.ops);
-				const saved = await store.saveDeck(deck, applied.doc, { preserveFiles: loaded.slideFiles });
+				const res = await service.applyCommand({
+					deck,
+					baseRev,
+					tool: "slide_animate",
+					ops: lowered.ops,
+					label: `Animate slide ${id.slice(0, 8)}`,
+					actor: "agent",
+					sessionId,
+					targetSlideIds: [id],
+				});
+				const payload = {
+					ok: true,
+					rev: res.rev,
+					changed: true,
+					...animationReadBack(res.loaded.doc.slides[id]!),
+				};
+				service.saveReceipt(requestId, "slide_animate", hashInput, payload);
+				return okJson(payload);
+			} catch (e) {
+				return handleError(e);
+			}
+		},
+	);
+
+	// 12–15. Themes family (BASE_LAYER §6 & §16.6: themes_list, theme_get, theme_apply, theme_swap)
+	server.registerTool(
+		"themes_list",
+		{
+			title: "List Available Themes",
+			description:
+				"List built-in theme presets and the deck's current theme metadata.",
+			inputSchema: {
+				deck: z.string(),
+			},
+		},
+		async ({ deck }) => {
+			try {
+				const loaded = await service.load(deck);
 				return okJson({
 					ok: true,
-					rev: saved.rev,
-					changed: true,
-					...animationReadBack(saved.doc.slides[slideId]!),
+					rev: loaded.rev,
+					current: {
+						name: loaded.doc.theme.name,
+						colors: loaded.doc.theme.colors,
+						fonts: loaded.doc.theme.fonts,
+					},
+					presets: Object.entries(THEME_PRESETS).map(([id, t]) => ({
+						id,
+						name: t.name,
+						colors: t.colors,
+						fonts: t.fonts,
+					})),
+					designs: [],
 				});
 			} catch (e) {
 				return handleError(e);
@@ -549,39 +925,301 @@ export function createSlidesMcpServer(workspaceRoot: string) {
 		},
 	);
 
-	// 12. slide_render — visual inspection via Chromium
+	server.registerTool(
+		"theme_get",
+		{
+			title: "Inspect Theme",
+			description:
+				"Read a theme from source: { kind: 'current' } | { kind: 'deck' } (inferred from slides) | { kind: 'preset', id }.",
+			inputSchema: {
+				deck: z.string(),
+				source: themeSource,
+			},
+		},
+		async ({ deck, source }) => {
+			try {
+				const loaded = await service.load(deck);
+				const resolved = resolveDeckTheme(loaded.doc, source);
+				return okJson({
+					ok: true,
+					rev: loaded.rev,
+					theme: resolved,
+					availableFonts: availableFonts(loaded.doc).map((f) => ({
+						fontId: f.fontId,
+						family: f.family,
+					})),
+				});
+			} catch (e) {
+				return handleError(e);
+			}
+		},
+	);
+
+	server.registerTool(
+		"theme_apply",
+		{
+			title: "Apply Deck Theme",
+			description:
+				"Set the deck's theme metadata from a ThemeSource plus optional ThemePatch changes without rewriting existing element hex colors. Strict CAS on baseRev.",
+			inputSchema: {
+				deck: z.string(),
+				requestId: z.string().min(1).max(120).optional(),
+				baseRev: z.string().min(1),
+				source: themeSource,
+				changes: themePatch.optional(),
+			},
+		},
+		async ({ deck, requestId, baseRev, source, changes }) => {
+			try {
+				const hashInput = { deck, baseRev, source, changes };
+				const replayed = service.checkReceipt<Record<string, unknown>>(
+					requestId,
+					"theme_apply",
+					hashInput,
+				);
+				if (replayed) return okJson({ ...replayed, replayed: true });
+
+				const loaded = await service.load(deck);
+				service.assertBaseRev(loaded, baseRev);
+				const nextTheme = resolveDeckTheme(loaded.doc, source, changes);
+				const res = await service.applyCommand({
+					deck,
+					baseRev,
+					tool: "theme_apply",
+					ops: [{ type: "deck.set", changes: { theme: nextTheme } }],
+					label: `Apply theme "${nextTheme.name}"`,
+					actor: "agent",
+					sessionId,
+				});
+				const payload = {
+					ok: true,
+					rev: res.rev,
+					theme: res.loaded.doc.theme,
+				};
+				service.saveReceipt(requestId, "theme_apply", hashInput, payload);
+				return okJson(payload);
+			} catch (e) {
+				return handleError(e);
+			}
+		},
+	);
+
+	server.registerTool(
+		"theme_swap",
+		{
+			title: "Swap Deck Theme and Remap Slide Colors",
+			description:
+				"Switch the deck's theme AND remap existing slide backgrounds and element paints matching the old theme palette to the new theme tokens/colors in one atomic commit. Strict CAS on baseRev.",
+			inputSchema: {
+				deck: z.string(),
+				requestId: z.string().min(1).max(120).optional(),
+				baseRev: z.string().min(1),
+				source: themeSource,
+				changes: themePatch.optional(),
+			},
+		},
+		async ({ deck, requestId, baseRev, source, changes }) => {
+			try {
+				const hashInput = { deck, baseRev, source, changes };
+				const replayed = service.checkReceipt<Record<string, unknown>>(
+					requestId,
+					"theme_swap",
+					hashInput,
+				);
+				if (replayed) return okJson({ ...replayed, replayed: true });
+
+				const loaded = await service.load(deck);
+				service.assertBaseRev(loaded, baseRev);
+				const nextTheme = resolveDeckTheme(loaded.doc, source, changes);
+				const swapped = swapColorOps(loaded.doc, loaded.doc.theme, nextTheme);
+				const ops: DeckOp[] = [
+					{ type: "deck.set", changes: { theme: nextTheme } },
+					...swapped.ops,
+				];
+				const res = await service.applyCommand({
+					deck,
+					baseRev,
+					tool: "theme_swap",
+					ops,
+					label: `Swap theme to "${nextTheme.name}"`,
+					actor: "agent",
+					sessionId,
+				});
+				const payload = {
+					ok: true,
+					rev: res.rev,
+					theme: res.loaded.doc.theme,
+					remapped: {
+						elements: swapped.elements,
+						slides: swapped.slides,
+						skipped: swapped.skipped,
+					},
+				};
+				service.saveReceipt(requestId, "theme_swap", hashInput, payload);
+				return okJson(payload);
+			} catch (e) {
+				return handleError(e);
+			}
+		},
+	);
+
+	// 16. assets_list
+	server.registerTool(
+		"assets_list",
+		{
+			title: "List Local Deck Assets",
+			description:
+				"List all local images and videos in decks/<slug>/assets/. Use returned assetId as src=\"asset:<assetId>\" or data-source=\"asset:<assetId>\".",
+			inputSchema: {
+				deck: z.string(),
+			},
+		},
+		async ({ deck }) => {
+			try {
+				const loaded = await service.load(deck);
+				const assets = await store.listAssets(loaded.slug);
+				return okJson({ ok: true, deck: loaded.slug, assets });
+			} catch (e) {
+				return handleError(e);
+			}
+		},
+	);
+
+	// 17. asset_import (BASE_LAYER §6: local path OK, url -> UNAVAILABLE)
+	server.registerTool(
+		"asset_import",
+		{
+			title: "Import Local Asset",
+			description:
+				"Copy a local image or video file (`path`) into decks/<slug>/assets/. Remote `url` downloads are disabled in local slides and return UNAVAILABLE.",
+			inputSchema: {
+				deck: z.string(),
+				path: z.string().min(1).optional().describe("Absolute or workspace-relative path to a local image/video file."),
+				url: z.string().min(1).optional().describe("Remote URL (unsupported in local slides; returns UNAVAILABLE)."),
+				name: z.string().min(1).max(120).optional().describe("Optional target filename inside assets/."),
+			},
+		},
+		async ({ deck, path, url, name }) => {
+			try {
+				const imported = await store.importAsset(deck, { path, url, name });
+				return okJson({ ok: true, ...imported });
+			} catch (e) {
+				return handleError(e);
+			}
+		},
+	);
+
+	// 18. svg_create
+	server.registerTool(
+		"svg_create",
+		{
+			title: "Create Sanitized SVG Asset",
+			description:
+				"Sanitize and save a standalone <svg> illustration into decks/<slug>/assets/<name>.svg. Place with <img src=\"asset:<assetId>\" data-svg data-view-box=\"...\">.",
+			inputSchema: {
+				deck: z.string(),
+				name: z.string().min(1).max(80),
+				svg: z.string().min(1),
+			},
+		},
+		async ({ deck, name, svg }) => {
+			try {
+				const loaded = await service.load(deck);
+				const clean = sanitizeSvg(svg);
+				const filename = `${slugify(name)}.svg`;
+				const assetId = await store.writeAsset(loaded.slug, filename, clean.svg);
+				return okJson({
+					ok: true,
+					assetId,
+					src: `asset:${assetId}`,
+					viewBox: clean.viewBox,
+					viewBoxAttr: clean.viewBox.join(" "),
+					bytes: clean.bytes,
+					notes: clean.notes,
+				});
+			} catch (e) {
+				return handleError(e);
+			}
+		},
+	);
+
+	// 19. chart_create
+	server.registerTool(
+		"chart_create",
+		{
+			title: "Create Data Chart PNG",
+			description:
+				"Render a 2x resolution Apache ECharts data visualization using the deck's theme colors and bundled fonts into decks/<slug>/assets/<name>.png.",
+			inputSchema: {
+				deck: z.string(),
+				name: z.string().min(1).max(80),
+				chart: chartSpec,
+			},
+		},
+		async ({ deck, name, chart }) => {
+			try {
+				const loaded = await service.load(deck);
+				const rendered = await renderChartPng(chart, loaded.doc);
+				const filename = `${slugify(name)}.png`;
+				const assetId = await store.writeAsset(loaded.slug, filename, rendered.png);
+				return okJson({
+					ok: true,
+					assetId,
+					src: `asset:${assetId}`,
+					width: rendered.width,
+					height: rendered.height,
+					pixelWidth: rendered.pixelWidth,
+					pixelHeight: rendered.pixelHeight,
+					notes: rendered.notes,
+				});
+			} catch (e) {
+				return handleError(e);
+			}
+		},
+	);
+
+	// 20. slide_render (BASE_LAYER §5 & §6: ids 1..3, required baseRev, slide-scoped CAS)
 	server.registerTool(
 		"slide_render",
 		{
 			title: "Render Slides to PNG",
-			description: "Render 1–3 slides as PNG images in headless Chromium for visual inspection, returning both trusted DOM overflow diagnostics and the rendered PNG(s). Omit afterStep for the static base composition; pass afterStep: k (0..N) to inspect the boundary pose after k animation steps.",
+			description:
+				"Render 1–3 slides as PNG images in headless Chromium for visual inspection, returning overflow diagnostics and PNGs. Requires `baseRev` (slide-scoped CAS).",
 			inputSchema: {
 				deck: z.string(),
-				slideIds: z.array(z.uuid()).min(1).max(3),
-				scale: z.union([z.literal(0.5), z.literal(1)]).default(0.5).describe("0.5 = 960x540 (default), 1 = 1920x1080."),
+				baseRev: z.string().min(1),
+				ids: z.array(z.uuid()).min(1).max(3),
+				scale: z
+					.union([z.literal(0.5), z.literal(1)])
+					.default(0.5)
+					.describe("0.5 = 960x540 (default), 1 = 1920x1080."),
 				afterStep: z.number().int().min(0).optional(),
 			},
 		},
-		async ({ deck, slideIds, scale, afterStep }) => {
+		async ({ deck, baseRev, ids, scale, afterStep }) => {
 			try {
-				const loaded = await store.loadDeck(deck);
-				const targetSlides = slideIds.map((id) => {
+				const loaded = await service.load(deck);
+				service.assertBaseRev(loaded, baseRev, ids);
+				const targetSlides = ids.map((id) => {
 					const s = loaded.doc.slides[id];
 					if (!s) throw new StoreError("NOT_FOUND", `Slide ${id} not found`);
 					if (afterStep !== undefined) {
 						const count = animationSteps(s).length;
-						if (afterStep > count)
+						if (afterStep > count) {
 							throw new StoreError(
 								"VALIDATION",
 								`afterStep must be 0..${count} for slide ${id}`,
 							);
+						}
 					}
 					return s;
 				});
-				const assetUrl = await store.embeddedAssetUrls(deck, targetSlides, { strict: true });
+				const assetUrl = await store.embeddedAssetUrls(loaded.slug, targetSlides, {
+					strict: true,
+				});
 				const renderer = getSharedRenderer();
 				const captures = await Promise.all(
-					slideIds.map(async (id) => ({
+					ids.map(async (id) => ({
 						slideId: id,
 						result: await captureSlide(renderer, {
 							doc: loaded.doc,
@@ -622,28 +1260,31 @@ export function createSlidesMcpServer(workspaceRoot: string) {
 		},
 	);
 
-	// 13. slide_render_animation — timestamped animation storyboard capture
+	// 21. slide_render_animation (BASE_LAYER §5 & §6: id, required baseRev, slide-scoped CAS)
 	server.registerTool(
 		"slide_render_animation",
 		{
 			title: "Render Animation Storyboard",
-			description: "Inspect one animation step as a timestamped PNG contact-sheet storyboard from Chromium's WAAPI playback. step:0 captures slide entry before any animation; step 1..N samples that animation step with prior steps at rest. Pass timesMs (1–12 strictly increasing integer ms values, e.g. [0] for a full-size still or specific pass-over timestamps) or omit for 9 evenly spaced samples.",
+			description:
+				"Inspect one animation step as a timestamped PNG contact-sheet storyboard from Chromium's WAAPI playback. Requires `baseRev` (slide-scoped CAS).",
 			inputSchema: {
 				deck: z.string(),
-				slideId: z.uuid(),
+				baseRev: z.string().min(1),
+				id: z.uuid(),
 				step: z.number().int().min(0).default(0),
 				timesMs: z.array(z.number().int().min(0)).min(1).max(12).optional(),
 			},
 		},
-		async ({ deck, slideId, step, timesMs }) => {
+		async ({ deck, baseRev, id, step, timesMs }) => {
 			try {
-				const loaded = await store.loadDeck(deck);
-				const slide = loaded.doc.slides[slideId];
-				if (!slide) return errJson("NOT_FOUND", `Slide ${slideId} not found`);
+				const loaded = await service.load(deck);
+				service.assertBaseRev(loaded, baseRev, [id]);
+				const slide = loaded.doc.slides[id];
+				if (!slide) throw new StoreError("NOT_FOUND", `Slide ${id} not found`);
 				const steps = animationSteps(slide);
 				const stepObj = step === 0 ? undefined : steps[step - 1];
 				if (step !== 0 && !stepObj) {
-					return errJson(
+					throw new StoreError(
 						"VALIDATION",
 						`step must be 0 (slide entry) or 1..${steps.length}`,
 					);
@@ -657,16 +1298,18 @@ export function createSlidesMcpServer(workspaceRoot: string) {
 						(t, i) => t > durationMs || (i > 0 && t <= chosenTimes[i - 1]!),
 					)
 				) {
-					return errJson(
+					throw new StoreError(
 						"VALIDATION",
 						`timesMs must be strictly increasing and between 0 and ${durationMs}`,
 					);
 				}
-				const assetUrl = await store.embeddedAssetUrls(deck, [slide], { strict: true });
+				const assetUrl = await store.embeddedAssetUrls(loaded.slug, [slide], {
+					strict: true,
+				});
 				const renderer = getSharedRenderer();
 				const capture = await captureSlide(renderer, {
 					doc: loaded.doc,
-					slideId,
+					slideId: id,
 					assetUrl,
 					scale: 0.5,
 					animation: { step, timesMs: chosenTimes },
@@ -702,99 +1345,13 @@ export function createSlidesMcpServer(workspaceRoot: string) {
 		},
 	);
 
-	// 14. assets_list
-	server.registerTool(
-		"assets_list",
-		{
-			title: "List Local Deck Assets",
-			description: "List all local images (PNG, JPEG, WebP, GIF, SVG) and videos (MP4, WebM) available in decks/<slug>/assets/. Use returned assetId as src=\"asset:<assetId>\" (for <img>) or data-source=\"asset:<assetId>\" (for <x-video>).",
-			inputSchema: {
-				deck: z.string(),
-			},
-		},
-		async ({ deck }) => {
-			try {
-				const assets = await store.listAssets(deck);
-				return okJson({ ok: true, deck, assets });
-			} catch (e) {
-				return handleError(e);
-			}
-		},
-	);
-
-	// 15. svg_create
-	server.registerTool(
-		"svg_create",
-		{
-			title: "Create Sanitized SVG Asset",
-			description: "Sanitize and save a standalone <svg> illustration (no <text>, <script>, external URLs, or inline style attributes) into decks/<slug>/assets/<name>.svg. Place it with <img src=\"asset:<assetId>\" data-svg data-view-box=\"...\"> and put text labels in editable deck <p> elements.",
-			inputSchema: {
-				deck: z.string(),
-				name: z.string().min(1).max(80).describe("File name without extension (e.g. 'radar-needle')."),
-				svg: z.string().min(1),
-			},
-		},
-		async ({ deck, name, svg }) => {
-			try {
-				await store.loadDeck(deck);
-				const clean = sanitizeSvg(svg);
-				const filename = `${slugify(name)}.svg`;
-				const assetId = await store.writeAsset(deck, filename, clean.svg);
-				return okJson({
-					ok: true,
-					assetId,
-					src: `asset:${assetId}`,
-					viewBox: clean.viewBox,
-					viewBoxAttr: clean.viewBox.join(" "),
-					bytes: clean.bytes,
-					notes: clean.notes,
-				});
-			} catch (e) {
-				return handleError(e);
-			}
-		},
-	);
-
-	// 16. chart_create
-	server.registerTool(
-		"chart_create",
-		{
-			title: "Create Data Chart PNG",
-			description: "Render a 2x resolution Apache ECharts data visualization (bar, line, area, scatter, pie, doughnut) using the deck's theme colors and bundled fonts, and save it to decks/<slug>/assets/<name>.png. Place it with <img src=\"asset:<assetId>\" alt=\"...\" style=\"width:Wpx;height:Hpx;object-fit:contain\"> (without data-svg).",
-			inputSchema: {
-				deck: z.string(),
-				name: z.string().min(1).max(80).describe("File name without extension (e.g. 'q3-revenue')."),
-				chart: chartSpec,
-			},
-		},
-		async ({ deck, name, chart }) => {
-			try {
-				const loaded = await store.loadDeck(deck);
-				const rendered = await renderChartPng(chart, loaded.doc);
-				const filename = `${slugify(name)}.png`;
-				const assetId = await store.writeAsset(deck, filename, rendered.png);
-				return okJson({
-					ok: true,
-					assetId,
-					src: `asset:${assetId}`,
-					width: rendered.width,
-					height: rendered.height,
-					pixelWidth: rendered.pixelWidth,
-					pixelHeight: rendered.pixelHeight,
-					notes: rendered.notes,
-				});
-			} catch (e) {
-				return handleError(e);
-			}
-		},
-	);
-
-	// 17. Comments tools
+	// 22. comments_list (BASE_LAYER §4 & §6)
 	server.registerTool(
 		"comments_list",
 		{
 			title: "List Review Comments",
-			description: "Read local review comments left on a deck in the viewer UI (decks/<slug>/comments.json).",
+			description:
+				"Read local review comment threads on a deck (v2 schema with anchors[], commentVersion, orphaned, submissions, sent, answered).",
 			inputSchema: {
 				deck: z.string(),
 				state: z.enum(["open", "resolved", "all"]).default("open"),
@@ -802,19 +1359,27 @@ export function createSlidesMcpServer(workspaceRoot: string) {
 		},
 		async ({ deck, state }) => {
 			try {
-				const loaded = await store.loadDeck(deck);
-				const all = await store.loadComments(deck);
-				const threads = state === "all" ? all : all.filter((c) => c.state === state);
+				const { loaded, threads } = await comments.list(deck, { state });
 				return okJson({
 					ok: true,
-					deck,
+					deck: loaded.slug,
+					rev: loaded.rev,
 					count: threads.length,
-					threads: threads.map((t) => ({
-						...t,
-						slideNumber: loaded.doc.slideOrder.indexOf(t.anchor.slideId) + 1,
-						slideTitle: loaded.doc.slides[t.anchor.slideId]?.title ?? "",
-						slideFile: loaded.slideFiles[t.anchor.slideId] ?? null,
-					})),
+					threads: threads.map((t) => {
+						const primarySlideId = t.anchors[0]?.slideId ?? null;
+						return {
+							...t,
+							slideNumber: primarySlideId
+								? loaded.doc.slideOrder.indexOf(primarySlideId) + 1
+								: 0,
+							slideTitle: primarySlideId
+								? (loaded.doc.slides[primarySlideId]?.title ?? "")
+								: "",
+							slideFile: primarySlideId
+								? (loaded.slideFiles[primarySlideId] ?? null)
+								: null,
+						};
+					}),
 				});
 			} catch (e) {
 				return handleError(e);
@@ -822,55 +1387,71 @@ export function createSlidesMcpServer(workspaceRoot: string) {
 		},
 	);
 
+	// 23. comment_reply (BASE_LAYER §4 & §6: NO resolve flag; required commentVersion)
 	server.registerTool(
 		"comment_reply",
 		{
 			title: "Reply to Comment Thread",
-			description: "Add an agent reply to a local review comment thread (and optionally mark it resolved).",
+			description:
+				"Post an agent reply to a review comment thread. Requires `commentVersion` (returns CONFLICT with current version and newReplies on mismatch). Only people resolve threads.",
 			inputSchema: {
 				deck: z.string(),
+				requestId: z.string().min(1).max(120).optional(),
 				commentId: z.uuid(),
-				body: z.string().min(1).max(8000),
-				resolve: z.boolean().default(false),
+				commentVersion: z.number().int().min(1),
+				body: z.string().min(1).max(4000),
 			},
 		},
-		async ({ deck, commentId, body, resolve: shouldResolve }) => {
+		async ({ deck, requestId, commentId, commentVersion, body }) => {
 			try {
-				let thread = await store.replyComment(deck, commentId, { author: "agent", body });
-				if (shouldResolve) {
-					thread = await store.updateComment(deck, commentId, { state: "resolved" });
-				}
-				return okJson({ ok: true, thread });
+				const res = await comments.reply(deck, commentId, {
+					author: "agent",
+					body,
+					commentVersion,
+					requestId,
+				});
+				return okJson({
+					ok: true,
+					replayed: res.replayed,
+					thread: res.thread,
+					reply: res.reply,
+				});
 			} catch (e) {
 				return handleError(e);
 			}
 		},
 	);
 
-	// 18. Export tool
+	// 24. deck_export (BASE_LAYER §3 & §6: defaults to decks/<slug>/exports/)
 	server.registerTool(
 		"deck_export",
 		{
 			title: "Export Deck",
-			description: "Export a deck to PDF (1920x1080 pages), PNG (one slide or all slides), or standalone self-contained interactive HTML with embedded assets and WAAPI animation playback. Saves files under exports/<deck>/.",
+			description:
+				"Export a deck to PDF, PNG (single slide or all), or standalone interactive HTML. Defaults to decks/<slug>/exports/ (gitignored).",
 			inputSchema: {
 				deck: z.string(),
-				format: z.enum(["pdf", "png", "png-all", "html"]).default("pdf"),
-				slideId: z.uuid().optional().describe("Required only when format is 'png' to pick a specific slide (defaults to first slide)."),
+				format: z.string().default("pdf"),
+				slideId: z.uuid().optional(),
 				includeSkipped: z.boolean().default(false),
-				outDir: z.string().optional().describe("Optional custom output directory relative to workspace root."),
+				outDir: z.string().optional(),
 			},
 		},
 		async ({ deck, format, slideId, includeSkipped, outDir }) => {
 			try {
-				const loaded = await store.loadDeck(deck);
-				const targetDir = resolve(
-					workspaceRoot,
-					outDir ?? join("exports", loaded.slug),
-				);
+				if (!["pdf", "png", "png-all", "html"].includes(format)) {
+					throw new StoreError(
+						"UNAVAILABLE",
+						`Export format "${format}" is not supported by slides (supported: pdf, png, png-all, html)`,
+					);
+				}
+				const loaded = await service.load(deck);
+				const targetDir = outDir
+					? resolve(workspaceRoot, outDir)
+					: store.exportsDir(loaded.slug);
 				await mkdir(targetDir, { recursive: true });
 				const assetUrl = await store.embeddedAssetUrls(
-					deck,
+					loaded.slug,
 					Object.values(loaded.doc.slides),
 				);
 				if (format === "html") {
@@ -894,8 +1475,9 @@ export function createSlidesMcpServer(workspaceRoot: string) {
 				}
 				if (format === "png") {
 					const targetSlideId = slideId ?? loaded.doc.slideOrder[0];
-					if (!targetSlideId)
-						return errJson("VALIDATION", "Deck has no slides to export");
+					if (!targetSlideId) {
+						throw new StoreError("VALIDATION", "Deck has no slides to export");
+					}
 					const { png } = await exportSlidePng(renderer, loaded.doc, targetSlideId, {
 						assetUrl,
 					});
@@ -927,5 +1509,15 @@ export function createSlidesMcpServer(workspaceRoot: string) {
 		},
 	);
 
-	return { server, store };
+	return {
+		server,
+		store,
+		service,
+		comments,
+		events,
+		sessionId,
+		dispose() {
+			unsubscribeEvents();
+		},
+	};
 }

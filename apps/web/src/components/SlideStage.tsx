@@ -1,35 +1,39 @@
 import {
 	type DeckDocument,
 	type Element,
+	type Rect,
 	SLIDE_HEIGHT,
 	SLIDE_WIDTH,
 } from "@slides/deck-model";
-import type { CommentAnchor, CommentThread } from "@slides/deck-store";
-import { Check, Copy, MessageSquarePlus, Trash2, X } from "lucide-react";
+import {
+	Check,
+	Copy,
+	MessageSquarePlus,
+	Send,
+	Trash2,
+	X,
+} from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { ActiveEffect } from "../lib/playback";
+import {
+	MIN_REGION_SLIDE_PX,
+	anchorLabel,
+	elementLabel,
+	moveAnchorBySlideDelta,
+	normalizeElementPin,
+	pinPoint,
+	resolveElementBounds,
+} from "~/lib/pins";
+import type { ActiveEffect } from "~/lib/playback";
+import type { CommentAnchor, CommentThreadView } from "~/lib/schemas";
 import { FittedSlide } from "./FittedSlide";
 
 const clamp01 = (v: number) => Math.max(0, Math.min(1, v));
 
-interface DraftComment {
-	anchor: CommentAnchor;
-	pinX: number;
+export interface DraftComment {
+	anchors: CommentAnchor[];
+	pinX: number; // screen px relative to fitted slide
 	pinY: number;
 	label: string;
-}
-
-export function describeElement(el: Element | undefined): string {
-	if (!el) return "Element";
-	if (el.type === "text") {
-		const txt = el.text.paragraphs
-			.map((p) => p.runs.map((r) => r.text).join(""))
-			.join(" ")
-			.trim();
-		const tag = el.text.paragraphs[0]?.tag ?? "p";
-		return txt ? `${tag} "${txt.slice(0, 34)}${txt.length > 34 ? "…" : ""}"` : tag;
-	}
-	return el.name ? `${el.type} "${el.name}"` : el.type;
 }
 
 export function SlideStage({
@@ -41,14 +45,20 @@ export function SlideStage({
 	animate,
 	assetUrl,
 	commentMode,
+	selection,
+	onChangeSelection,
 	comments,
 	openCommentId,
+	draft,
+	onDraftChange,
 	onSelectComment,
 	onCreateComment,
 	onMoveComment,
 	onResolveComment,
 	onDeleteComment,
+	onResendComment,
 	onCopyComment,
+	onCommentOnSelection,
 	onExitCommentMode,
 }: {
 	doc: DeckDocument;
@@ -59,23 +69,27 @@ export function SlideStage({
 	animate: boolean;
 	assetUrl: (assetId: string) => string | null;
 	commentMode: boolean;
-	comments: CommentThread[];
+	selection: string[];
+	onChangeSelection: (ids: string[]) => void;
+	comments: CommentThreadView[];
 	openCommentId: string | null;
+	draft: DraftComment | null;
+	onDraftChange: (draft: DraftComment | null) => void;
 	onSelectComment: (id: string | null) => void;
-	onCreateComment: (anchor: CommentAnchor, body: string) => Promise<void>;
-	onMoveComment: (id: string, anchor: CommentAnchor) => Promise<void>;
+	onCreateComment: (anchors: CommentAnchor[], body: string, sendToAgent: boolean) => Promise<void>;
+	onMoveComment: (id: string, anchors: CommentAnchor[]) => Promise<void>;
 	onResolveComment: (id: string, resolved: boolean) => Promise<void>;
 	onDeleteComment: (id: string) => Promise<void>;
+	onResendComment: (id: string) => Promise<void>;
 	onCopyComment: (id: string) => Promise<void>;
+	onCommentOnSelection: () => void;
 	onExitCommentMode: () => void;
 }) {
 	const stageWrapRef = useRef<HTMLDivElement>(null);
 	const [slideBox, setSlideBox] = useState({ width: 0, height: 0, scale: 0 });
-	const [draft, setDraft] = useState<DraftComment | null>(null);
 	const [draftBody, setDraftBody] = useState("");
 	const [submitting, setSubmitting] = useState(false);
 
-	// Drag-to-draw region state
 	const [drawRect, setDrawRect] = useState<{
 		x0: number;
 		y0: number;
@@ -91,63 +105,99 @@ export function SlideStage({
 	const [pinDrag, setPinDrag] = useState<{ id: string; dx: number; dy: number } | null>(null);
 	const pinStartRef = useRef<{ x: number; y: number; moved: boolean } | null>(null);
 	const [pinCoords, setPinCoords] = useState<
-		Record<string, { x: number; y: number; rect?: { x: number; y: number; w: number; h: number } }>
+		Record<
+			string,
+			{
+				x: number;
+				y: number;
+				orphan: boolean;
+				rect?: { x: number; y: number; w: number; h: number };
+			}
+		>
 	>({});
+	const [selectionRects, setSelectionRects] = useState<
+		Array<{ id: string; left: number; top: number; width: number; height: number }>
+	>([]);
 
 	const slide = doc.slides[slideId];
-	const slideComments = comments.filter((c) => c.anchor.slideId === slideId);
+	const slideComments = comments.filter((c) =>
+		c.anchors.some((a) => a.slideId === slideId),
+	);
 
-	// Compute pin coordinates from DOM elements (works for both flow and pinned elements!)
-	const recomputePins = useCallback(() => {
-		const wrap = stageWrapRef.current;
-		const fitted = wrap?.querySelector<HTMLElement>('[data-testid="fitted-slide"]');
-		if (!fitted || slideBox.width === 0) return;
-		const fRect = fitted.getBoundingClientRect();
-		const next: Record<
-			string,
-			{ x: number; y: number; rect?: { x: number; y: number; w: number; h: number } }
-		> = {};
+	const measureDomBounds = useCallback(
+		(elementId: string): Rect | null => {
+			const fitted = stageWrapRef.current?.querySelector<HTMLElement>(
+				'[data-testid="fitted-slide"]',
+			);
+			if (!fitted || slideBox.scale <= 0) return null;
+			const node = fitted.querySelector<HTMLElement>(
+				`[data-id="${CSS.escape(elementId)}"]`,
+			);
+			if (!node) return null;
+			const fRect = fitted.getBoundingClientRect();
+			const nRect = node.getBoundingClientRect();
+			return {
+				x: (nRect.left - fRect.left) / slideBox.scale,
+				y: (nRect.top - fRect.top) / slideBox.scale,
+				width: nRect.width / slideBox.scale,
+				height: nRect.height / slideBox.scale,
+			};
+		},
+		[slideBox.scale],
+	);
+
+	const elementBounds = useCallback(
+		(el: Element): Rect => resolveElementBounds(el, measureDomBounds),
+		[measureDomBounds],
+	);
+
+	const recomputeOverlays = useCallback(() => {
+		if (!slide || slideBox.scale <= 0) return;
+		const scale = slideBox.scale;
+		const nextPins: typeof pinCoords = {};
 		for (const c of slideComments) {
-			if (c.anchor.kind === "element") {
-				const node = fitted.querySelector<HTMLElement>(
-					`[data-id="${CSS.escape(c.anchor.elementId)}"]`,
-				);
-				if (node) {
-					const nr = node.getBoundingClientRect();
-					const px = c.anchor.pin?.x ?? 0.5;
-					const py = c.anchor.pin?.y ?? 0.5;
-					next[c.id] = {
-						x: nr.left - fRect.left + nr.width * px,
-						y: nr.top - fRect.top + nr.height * py,
-					};
-				} else {
-					next[c.id] = { x: 24, y: 24 };
-				}
-			} else if (c.anchor.kind === "region") {
-				const r = c.anchor.rect;
-				const x = r.x * slideBox.width;
-				const y = r.y * slideBox.height;
-				const w = r.width * slideBox.width;
-				const h = r.height * slideBox.height;
-				next[c.id] = {
-					x: w > 0 ? x + w : x,
-					y: h > 0 ? y : y,
-					...(w > 0 && h > 0 ? { rect: { x, y, w, h } } : {}),
-				};
-			} else {
-				next[c.id] = { x: slideBox.width - 28, y: 28 };
-			}
+			const pt = pinPoint(c, slide, elementBounds);
+			if (!pt) continue;
+			nextPins[c.id] = {
+				x: pt.x * scale,
+				y: pt.y * scale,
+				orphan: pt.orphan,
+				...(pt.rect
+					? {
+							rect: {
+								x: pt.rect.x * scale,
+								y: pt.rect.y * scale,
+								w: pt.rect.width * scale,
+								h: pt.rect.height * scale,
+							},
+						}
+					: {}),
+			};
 		}
-		setPinCoords(next);
-	}, [slideComments, slideBox.width, slideBox.height]);
+		setPinCoords(nextPins);
+
+		const nextSel: typeof selectionRects = [];
+		for (const elId of selection) {
+			const el = slide.elements[elId];
+			if (!el) continue;
+			const b = elementBounds(el);
+			nextSel.push({
+				id: elId,
+				left: b.x * scale,
+				top: b.y * scale,
+				width: b.width * scale,
+				height: b.height * scale,
+			});
+		}
+		setSelectionRects(nextSel);
+	}, [slide, slideBox.scale, slideComments, selection, elementBounds]);
 
 	useEffect(() => {
-		const id = requestAnimationFrame(recomputePins);
+		const id = requestAnimationFrame(recomputeOverlays);
 		return () => cancelAnimationFrame(id);
-	}, [recomputePins, slideId, doc, step]);
+	}, [recomputeOverlays, slideId, doc, step]);
 
 	useEffect(() => {
-		setDraft(null);
 		setDraftBody("");
 		setHoveredEl(null);
 	}, [slideId]);
@@ -178,6 +228,8 @@ export function SlideStage({
 			const target = el.closest<HTMLElement>("[data-id]");
 			if (target && fitted.contains(target) && target.dataset.id) {
 				const id = target.dataset.id;
+				const modelEl = slide.elements[id];
+				if (!modelEl) continue;
 				const nr = target.getBoundingClientRect();
 				return {
 					id,
@@ -187,14 +239,38 @@ export function SlideStage({
 						width: nr.width,
 						height: nr.height,
 					},
-					label: describeElement(slide.elements[id]),
+					label: elementLabel(modelEl),
 				};
 			}
 		}
 		return null;
 	};
 
-	const animationCtx = totalSteps > 0 ? { step: Math.min(step, totalSteps), totalSteps } : undefined;
+	const animationCtx =
+		totalSteps > 0
+			? { step: Math.min(step, totalSteps), timeMs: 0, totalSteps }
+			: undefined;
+
+	const handleSelectClick = (e: React.MouseEvent<HTMLDivElement>) => {
+		if (commentMode) return;
+		const target = e.target as HTMLElement;
+		if (target.closest("button, textarea, input, a, video")) return;
+		const hit = findElementAtPoint(e.clientX, e.clientY);
+		onSelectComment(null);
+		if (!hit) {
+			onChangeSelection([]);
+			return;
+		}
+		if (e.shiftKey || e.metaKey || e.ctrlKey) {
+			if (selection.includes(hit.id)) {
+				onChangeSelection(selection.filter((id) => id !== hit.id));
+			} else {
+				onChangeSelection([...selection, hit.id].slice(0, 20));
+			}
+		} else {
+			onChangeSelection([hit.id]);
+		}
+	};
 
 	const handleOverlayPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
 		if (!commentMode) return;
@@ -213,21 +289,24 @@ export function SlideStage({
 		if (!pt) return;
 		e.currentTarget.setPointerCapture(e.pointerId);
 		const hit = findElementAtPoint(e.clientX, e.clientY);
-		setDraft(null);
+		onDraftChange(null);
 		setDrawRect({ x0: pt.x, y0: pt.y, x1: pt.x, y1: pt.y, elementId: hit?.id });
 	};
 
 	const handleOverlayPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
-		if (!commentMode || !drawRect || slideBox.width === 0) return;
+		if (!commentMode || !drawRect || slideBox.width === 0 || slideBox.scale === 0) return;
 		const pt = getSlideRelativePoint(e.clientX, e.clientY);
 		const x1 = pt ? pt.x : drawRect.x1;
 		const y1 = pt ? pt.y : drawRect.y1;
 		const dx = Math.abs(x1 - drawRect.x0);
 		const dy = Math.abs(y1 - drawRect.y0);
+		const dxSlide = dx / slideBox.scale;
+		const dySlide = dy / slideBox.scale;
 		const prev = drawRect;
 		setDrawRect(null);
 
-		if (dx > 12 && dy > 12) {
+		// BASE_LAYER §13.1: drag ≥ 16×16 slide px -> region anchor
+		if (dxSlide >= MIN_REGION_SLIDE_PX && dySlide >= MIN_REGION_SLIDE_PX) {
 			const left = Math.min(prev.x0, x1);
 			const top = Math.min(prev.y0, y1);
 			const anchor: CommentAnchor = {
@@ -241,40 +320,39 @@ export function SlideStage({
 				},
 				...(animationCtx ? { animation: animationCtx } : {}),
 			};
-			const pxW = Math.round((dx / slideBox.width) * SLIDE_WIDTH);
-			const pxH = Math.round((dy / slideBox.height) * SLIDE_HEIGHT);
-			setDraft({
-				anchor,
+			onDraftChange({
+				anchors: [anchor],
 				pinX: left + dx,
 				pinY: top,
-				label: `Region (${pxW}×${pxH}px)`,
+				label: `Region (${Math.round(dxSlide)}×${Math.round(dySlide)}px)`,
 			});
 			setDraftBody("");
 			return;
 		}
 
+		// Click an element -> element + pin in 0..1 of model-frame bounds (§4)
 		if (prev.elementId && slide?.elements[prev.elementId]) {
-			const hit = findElementAtPoint(e.clientX, e.clientY);
-			const nr = hit?.id === prev.elementId ? hit.rect : null;
-			const pinXNorm = nr && nr.width > 0 ? clamp01((x1 - nr.left) / nr.width) : 0.5;
-			const pinYNorm = nr && nr.height > 0 ? clamp01((y1 - nr.top) / nr.height) : 0.5;
+			const el = slide.elements[prev.elementId]!;
+			const b = elementBounds(el);
+			const pin = normalizeElementPin(x1 / slideBox.scale, y1 / slideBox.scale, b);
 			const anchor: CommentAnchor = {
 				kind: "element",
 				slideId,
 				elementId: prev.elementId,
-				pin: { x: pinXNorm, y: pinYNorm },
+				pin,
 				...(animationCtx ? { animation: animationCtx } : {}),
 			};
-			setDraft({
-				anchor,
+			onDraftChange({
+				anchors: [anchor],
 				pinX: x1,
 				pinY: y1,
-				label: describeElement(slide.elements[prev.elementId]),
+				label: elementLabel(el),
 			});
 			setDraftBody("");
 			return;
 		}
 
+		// Click empty space -> zero-size region anchor
 		const anchor: CommentAnchor = {
 			kind: "region",
 			slideId,
@@ -286,22 +364,21 @@ export function SlideStage({
 			},
 			...(animationCtx ? { animation: animationCtx } : {}),
 		};
-		setDraft({
-			anchor,
+		onDraftChange({
+			anchors: [anchor],
 			pinX: x1,
 			pinY: y1,
-			label: `Point (${Math.round((x1 / slideBox.width) * SLIDE_WIDTH)}, ${Math.round((y1 / slideBox.height) * SLIDE_HEIGHT)})`,
+			label: `Point (${Math.round(x1 / slideBox.scale)}, ${Math.round(y1 / slideBox.scale)})`,
 		});
 		setDraftBody("");
 	};
 
-	const submitDraft = async (e: React.FormEvent) => {
-		e.preventDefault();
+	const postDraft = async (sendToAgent: boolean) => {
 		if (!draft || !draftBody.trim() || submitting) return;
 		setSubmitting(true);
 		try {
-			await onCreateComment(draft.anchor, draftBody.trim());
-			setDraft(null);
+			await onCreateComment(draft.anchors, draftBody.trim(), sendToAgent);
+			onDraftChange(null);
 			setDraftBody("");
 		} finally {
 			setSubmitting(false);
@@ -316,9 +393,7 @@ export function SlideStage({
 		<div
 			ref={stageWrapRef}
 			className="relative flex flex-1 items-center justify-center overflow-hidden bg-canvas p-6 select-none"
-			onClick={() => {
-				if (!commentMode) onSelectComment(null);
-			}}
+			onClick={handleSelectClick}
 		>
 			<div className="relative flex h-full w-full items-center justify-center">
 				<FittedSlide
@@ -338,6 +413,22 @@ export function SlideStage({
 						className="pointer-events-none absolute"
 						style={{ width: slideBox.width, height: slideBox.height }}
 					>
+						{/* Viewer element selection outlines (§17.13e) */}
+						{!commentMode
+							? selectionRects.map((sr) => (
+									<div
+										key={sr.id}
+										className="pointer-events-none absolute rounded-[2px] border-2 border-brand bg-brand/6"
+										style={{
+											left: sr.left,
+											top: sr.top,
+											width: sr.width,
+											height: sr.height,
+										}}
+									/>
+								))
+							: null}
+
 						{/* Active comment's drawn region outline */}
 						{activeCoord?.rect ? (
 							<div
@@ -422,31 +513,32 @@ export function SlideStage({
 									onPointerUp={() => {
 										const s = pinStartRef.current;
 										pinStartRef.current = null;
-										if (!s?.moved || !pinDrag) {
+										if (!s?.moved || !pinDrag || !slide || slideBox.scale === 0) {
 											setPinDrag(null);
 											return;
 										}
-										const nx = clamp01((coord.x + pinDrag.dx) / slideBox.width);
-										const ny = clamp01((coord.y + pinDrag.dy) / slideBox.height);
+										const dxSlide = pinDrag.dx / slideBox.scale;
+										const dySlide = pinDrag.dy / slideBox.scale;
 										setPinDrag(null);
-										const nextAnchor: CommentAnchor = {
-											kind: "region",
-											slideId,
-											rect: { x: nx, y: ny, width: 0, height: 0 },
-											...(c.anchor.animation
-												? { animation: c.anchor.animation }
-												: {}),
-										};
-										void onMoveComment(c.id, nextAnchor);
+										const primary = c.anchors[0];
+										if (!primary) return;
+										const moved = moveAnchorBySlideDelta(
+											primary,
+											dxSlide,
+											dySlide,
+											slide,
+											elementBounds,
+										);
+										void onMoveComment(c.id, [moved, ...c.anchors.slice(1)]);
 									}}
 									onClick={(e) => {
 										e.stopPropagation();
 										if (isDragging) return;
 										onSelectComment(isOpen ? null : c.id);
 									}}
-									className={`pointer-events-auto absolute flex size-6 -translate-x-1/2 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full bg-brand font-mono text-[11px] font-semibold text-white shadow-md transition-transform hover:scale-110 ${
-										isOpen ? "ring-2 ring-white ring-offset-2 ring-offset-brand" : ""
-									}`}
+									className={`pointer-events-auto absolute flex size-6 -translate-x-1/2 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full font-mono text-[11px] font-semibold text-white shadow-md transition-transform hover:scale-110 ${
+										c.answered ? "bg-success" : "bg-brand"
+									} ${isOpen ? "ring-2 ring-white ring-offset-2 ring-offset-brand" : ""}`}
 									style={{
 										left: coord.x + (isDragging ? pinDrag.dx : 0),
 										top: coord.y + (isDragging ? pinDrag.dy : 0),
@@ -461,33 +553,39 @@ export function SlideStage({
 						{activeThread && activeCoord ? (
 							<div
 								onClick={(e) => e.stopPropagation()}
-								className="pointer-events-auto absolute z-30 w-72 rounded-lg border border-border-strong bg-popover p-3 text-foreground shadow-lg"
+								className="pointer-events-auto absolute z-30 w-76 rounded-lg border border-border-strong bg-popover p-3 text-foreground shadow-lg"
 								style={{
 									left: Math.min(
 										Math.max(12, activeCoord.x + 16),
-										Math.max(12, slideBox.width - 300),
+										Math.max(12, slideBox.width - 320),
 									),
 									top: Math.min(
 										Math.max(12, activeCoord.y - 12),
-										Math.max(12, slideBox.height - 200),
+										Math.max(12, slideBox.height - 220),
 									),
 								}}
 							>
 								<div className="mb-1.5 flex items-center justify-between gap-2">
-									<span className="truncate font-mono text-[11px] text-muted-foreground">
-										{activeThread.anchor.kind === "element"
-											? describeElement(
-													slide?.elements[activeThread.anchor.elementId],
-												)
-											: activeThread.anchor.kind === "region"
-												? activeThread.anchor.rect.width > 0
-													? "Region"
-													: "Point pin"
+									<div className="flex min-w-0 items-center gap-1.5">
+										<span className="truncate font-mono text-[11px] text-muted-foreground">
+											{activeThread.anchors[0]
+												? anchorLabel(doc, activeThread.anchors[0])
 												: "Slide"}
-										{activeThread.anchor.animation
-											? ` · Step ${activeThread.anchor.animation.step}/${activeThread.anchor.animation.totalSteps}`
-											: ""}
-									</span>
+											{activeThread.anchors.length > 1
+												? ` +${activeThread.anchors.length - 1}`
+												: ""}
+										</span>
+										{activeThread.sent ? (
+											<span className="rounded bg-brand-subtle px-1 py-0.5 font-mono text-[9px] font-semibold text-brand uppercase">
+												sent
+											</span>
+										) : null}
+										{activeThread.answered ? (
+											<span className="rounded bg-success-subtle px-1 py-0.5 font-mono text-[9px] font-semibold text-success uppercase">
+												answered
+											</span>
+										) : null}
+									</div>
 									<button
 										type="button"
 										onClick={() => onSelectComment(null)}
@@ -519,8 +617,17 @@ export function SlideStage({
 								<div className="mt-2.5 flex items-center gap-1 border-t border-border pt-2">
 									<button
 										type="button"
+										disabled={activeThread.orphaned}
+										onClick={() => void onResendComment(activeThread.id)}
+										className="inline-flex items-center gap-1 rounded px-2 py-1 text-xs font-medium text-brand hover:bg-brand-subtle disabled:opacity-40"
+									>
+										<Send className="size-3" /> Resend
+									</button>
+									<button
+										type="button"
+										disabled={activeThread.orphaned}
 										onClick={() => void onCopyComment(activeThread.id)}
-										className="inline-flex items-center gap-1 rounded px-2 py-1 text-xs font-medium text-brand hover:bg-brand-subtle"
+										className="inline-flex items-center gap-1 rounded px-2 py-1 text-xs text-foreground-2 hover:bg-surface-2 disabled:opacity-40"
 									>
 										<Copy className="size-3" /> Copy
 									</button>
@@ -549,20 +656,23 @@ export function SlideStage({
 							</div>
 						) : null}
 
-						{/* Floating New Comment Composer */}
+						{/* Floating New Comment Composer (§16.9: Enter posts & copies; Save only button; Shift+Enter newline) */}
 						{draft ? (
 							<form
-								onSubmit={submitDraft}
+								onSubmit={(e) => {
+									e.preventDefault();
+									void postDraft(true);
+								}}
 								onClick={(e) => e.stopPropagation()}
-								className="pointer-events-auto absolute z-40 w-80 rounded-lg border border-border-strong bg-popover p-3 shadow-lg"
+								className="pointer-events-auto absolute z-40 w-84 rounded-lg border border-border-strong bg-popover p-3 shadow-lg"
 								style={{
 									left: Math.min(
 										Math.max(12, draft.pinX + 12),
-										Math.max(12, slideBox.width - 332),
+										Math.max(12, slideBox.width - 348),
 									),
 									top: Math.min(
 										Math.max(12, draft.pinY - 12),
-										Math.max(12, slideBox.height - 190),
+										Math.max(12, slideBox.height - 210),
 									),
 								}}
 							>
@@ -576,7 +686,7 @@ export function SlideStage({
 									</span>
 									<button
 										type="button"
-										onClick={() => setDraft(null)}
+										onClick={() => onDraftChange(null)}
 										className="rounded p-0.5 text-muted-foreground hover:bg-surface-2"
 									>
 										<X className="size-3.5" />
@@ -588,30 +698,40 @@ export function SlideStage({
 									value={draftBody}
 									onChange={(e) => setDraftBody(e.target.value)}
 									onKeyDown={(e) => {
-										if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+										if (e.nativeEvent.isComposing) return;
+										if (e.key === "Enter" && !e.shiftKey && !e.altKey) {
 											e.preventDefault();
-											void submitDraft(e);
+											void postDraft(true);
 										} else if (e.key === "Escape") {
-											setDraft(null);
+											e.preventDefault();
+											onDraftChange(null);
 										}
 									}}
-									placeholder="Leave feedback for your agent… (⌘Enter to save)"
+									placeholder="Feedback for your agent… (Enter posts & copies, Shift+Enter newline)"
 									className="w-full resize-none rounded-md border border-input bg-surface-2 px-2.5 py-2 text-[13px] text-foreground placeholder:text-muted-foreground focus:border-brand focus:outline-none"
 								/>
 								<div className="mt-2 flex items-center justify-end gap-1.5">
 									<button
 										type="button"
-										onClick={() => setDraft(null)}
-										className="rounded-md px-2.5 py-1 text-xs text-muted-foreground hover:bg-surface-2"
+										onClick={() => onDraftChange(null)}
+										className="rounded-md px-2 py-1 text-xs text-muted-foreground hover:bg-surface-2"
 									>
 										Cancel
 									</button>
 									<button
+										type="button"
+										disabled={!draftBody.trim() || submitting}
+										onClick={() => void postDraft(false)}
+										className="rounded-md border border-border-strong bg-surface-2 px-2.5 py-1 text-xs font-medium text-foreground hover:bg-surface-3 disabled:opacity-40"
+									>
+										Save only
+									</button>
+									<button
 										type="submit"
 										disabled={!draftBody.trim() || submitting}
-										className="rounded-md bg-primary px-3 py-1 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-40"
+										className="inline-flex items-center gap-1 rounded-md bg-primary px-2.5 py-1 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-40"
 									>
-										Add comment
+										<Send className="size-3" /> Post &amp; copy
 									</button>
 								</div>
 							</form>
@@ -620,11 +740,40 @@ export function SlideStage({
 				) : null}
 			</div>
 
+			{/* Selection action bar (§17.13e: comment on selected elements) */}
+			{!commentMode && selection.length > 0 && !draft ? (
+				<div
+					onClick={(e) => e.stopPropagation()}
+					className="pointer-events-auto absolute top-3 left-1/2 z-20 flex -translate-x-1/2 items-center gap-2 rounded-full border border-border-strong bg-popover px-3.5 py-1.5 text-xs font-medium text-foreground shadow-md"
+				>
+					<span className="font-mono text-[11px] text-muted-foreground">
+						{selection.length === 1 && slide?.elements[selection[0]!]
+							? elementLabel(slide.elements[selection[0]!])
+							: `${selection.length} elements selected`}
+					</span>
+					<button
+						type="button"
+						onClick={onCommentOnSelection}
+						className="inline-flex items-center gap-1 rounded-full bg-brand px-2.5 py-0.5 text-[11px] font-medium text-white hover:opacity-90"
+					>
+						<MessageSquarePlus className="size-3" /> Comment (C)
+					</button>
+					<button
+						type="button"
+						onClick={() => onChangeSelection([])}
+						className="rounded p-0.5 text-muted-foreground hover:bg-surface-2 hover:text-foreground"
+						title="Clear selection (Esc)"
+					>
+						<X className="size-3.5" />
+					</button>
+				</div>
+			) : null}
+
 			{/* Subtle Comment Mode Banner */}
 			{commentMode ? (
 				<div className="pointer-events-auto absolute top-3 left-1/2 z-20 flex -translate-x-1/2 items-center gap-2 rounded-full border border-brand/30 bg-popover px-3.5 py-1.5 text-xs font-medium text-foreground shadow-md">
 					<span className="size-2 rounded-full bg-brand" />
-					Click an element, drop a pin, or drag a region to comment
+					Click an element, drop a pin, or drag a region (≥16px) to comment
 					<button
 						type="button"
 						onClick={onExitCommentMode}

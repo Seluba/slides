@@ -9,6 +9,7 @@ import {
 	X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { matchPresentAction } from "~/lib/actions";
 import {
 	type Playback,
 	activeEffect,
@@ -16,18 +17,22 @@ import {
 	deadline,
 	idlePlayback,
 	slideTimings,
-} from "../lib/playback";
+} from "~/lib/playback";
 import { FittedSlide } from "./FittedSlide";
 
 export function PresenterView({
 	doc,
 	initialSlideId,
+	role = "presenter",
 	assetUrl,
+	onSlideChange,
 	onExit,
 }: {
 	doc: DeckDocument;
 	initialSlideId: string;
+	role?: "presenter" | "audience";
 	assetUrl: (assetId: string) => string | null;
+	onSlideChange?: (slideId: string, step: number, totalSteps: number) => void;
 	onExit: (currentSlideId: string) => void;
 }) {
 	const ids = useMemo(() => presentableSlideIds(doc), [doc]);
@@ -40,12 +45,12 @@ export function PresenterView({
 		return seqRef.current.chain(initial, performance.now());
 	});
 	const [showNotes, setShowNotes] = useState(false);
+	const [notesFontSize, setNotesFontSize] = useState(14);
 	const [blackout, setBlackout] = useState(false);
 	const [laser, setLaser] = useState(false);
 	const [laserPos, setLaserPos] = useState<{ x: number; y: number } | null>(null);
 	const [elapsedSec, setElapsedSec] = useState(0);
 
-	// Keep timer ticking
 	useEffect(() => {
 		const start = Date.now();
 		const id = window.setInterval(
@@ -55,7 +60,6 @@ export function PresenterView({
 		return () => window.clearInterval(id);
 	}, []);
 
-	// Arm phase completion timer for auto-chaining steps & transitions
 	useEffect(() => {
 		const end = deadline(playback);
 		if (end === null) return;
@@ -65,6 +69,11 @@ export function PresenterView({
 		}, wait);
 		return () => window.clearTimeout(id);
 	}, [playback]);
+
+	const totalSteps = timing[playback.slideId]?.steps.length ?? 0;
+	useEffect(() => {
+		onSlideChange?.(playback.slideId, playback.step, totalSteps);
+	}, [playback.slideId, playback.step, totalSteps, onSlideChange]);
 
 	const next = useCallback(() => {
 		setBlackout(false);
@@ -92,41 +101,68 @@ export function PresenterView({
 		});
 	}, [ids]);
 
+	const jumpToIndex = useCallback(
+		(idx: number) => {
+			const target = ids[idx];
+			if (!target) return;
+			setBlackout(false);
+			setPlayback((p) => seqRef.current.enter(p, target, performance.now(), "start"));
+		},
+		[ids],
+	);
+
 	useEffect(() => {
 		const onKey = (e: KeyboardEvent) => {
-			if (e.key === "Escape") {
-				e.preventDefault();
-				if (document.fullscreenElement) void document.exitFullscreen();
-				onExit(playback.slideId);
-			} else if (
-				e.key === "ArrowRight" ||
-				e.key === " " ||
-				e.key === "Enter" ||
-				e.key === "PageDown"
-			) {
-				e.preventDefault();
-				next();
-			} else if (e.key === "ArrowLeft" || e.key === "Backspace" || e.key === "PageUp") {
-				e.preventDefault();
-				prev();
-			} else if (e.key === "n" || e.key === "N") {
-				setShowNotes((v) => !v);
-			} else if (e.key === "b" || e.key === "B") {
-				setBlackout((v) => !v);
-			} else if (e.key === "l" || e.key === "L") {
-				setLaser((v) => !v);
-			} else if (e.key === "f" || e.key === "F") {
-				if (!document.fullscreenElement) void document.documentElement.requestFullscreen?.();
-				else void document.exitFullscreen?.();
+			const matched = matchPresentAction(e, { role });
+			if (!matched) return;
+			e.preventDefault();
+			switch (matched.action) {
+				case "present.exit":
+					if (document.fullscreenElement) void document.exitFullscreen();
+					onExit(playback.slideId);
+					break;
+				case "present.next":
+					next();
+					break;
+				case "present.prev":
+					prev();
+					break;
+				case "present.first":
+					jumpToIndex(0);
+					break;
+				case "present.last":
+					jumpToIndex(ids.length - 1);
+					break;
+				case "present.jump":
+					if ("index" in matched) jumpToIndex(matched.index);
+					break;
+				case "present.laser":
+					setLaser((v) => !v);
+					break;
+				case "present.notes":
+					setShowNotes((v) => !v);
+					break;
+				case "present.notesSize":
+					if ("delta" in matched) {
+						setNotesFontSize((s) => Math.max(12, Math.min(24, s + matched.delta * 2)));
+					}
+					break;
+				case "present.blackout":
+					setBlackout((v) => !v);
+					break;
+				case "present.fullscreen":
+					if (!document.fullscreenElement)
+						void document.documentElement.requestFullscreen?.();
+					else void document.exitFullscreen?.();
+					break;
 			}
 		};
 		window.addEventListener("keydown", onKey);
 		return () => window.removeEventListener("keydown", onKey);
-	}, [next, prev, onExit, playback.slideId]);
+	}, [next, prev, jumpToIndex, ids.length, onExit, playback.slideId, role]);
 
 	const slideIdx = ids.indexOf(playback.slideId);
 	const slide = doc.slides[playback.slideId];
-	const totalSteps = timing[playback.slideId]?.steps.length ?? 0;
 	const mm = String(Math.floor(elapsedSec / 60)).padStart(2, "0");
 	const ss = String(elapsedSec % 60).padStart(2, "0");
 
@@ -164,7 +200,6 @@ export function PresenterView({
 					/>
 				)}
 
-				{/* Laser pointer */}
 				{laser && laserPos ? (
 					<div
 						className="pointer-events-none fixed z-50 size-4 -translate-x-1/2 -translate-y-1/2 rounded-full bg-red-500 shadow-[0_0_16px_4px_rgba(239,68,68,0.85)]"
@@ -172,11 +207,11 @@ export function PresenterView({
 					/>
 				) : null}
 
-				{/* Notes Drawer Overlay */}
-				{showNotes ? (
+				{showNotes && role === "presenter" ? (
 					<div
 						onClick={(e) => e.stopPropagation()}
-						className="absolute bottom-16 left-5 z-40 max-h-56 w-[460px] overflow-y-auto rounded-lg border border-white/15 bg-black/85 p-4 text-sm leading-relaxed text-white/90 backdrop-blur-md"
+						className="absolute bottom-16 left-5 z-40 max-h-56 w-[460px] overflow-y-auto rounded-lg border border-white/15 bg-black/85 p-4 leading-relaxed text-white/90 backdrop-blur-md"
+						style={{ fontSize: notesFontSize }}
 					>
 						<div className="mb-1.5 font-mono text-[11px] text-white/50 uppercase">
 							Speaker Notes — Slide {slideIdx + 1}
@@ -187,7 +222,6 @@ export function PresenterView({
 					</div>
 				) : null}
 
-				{/* Floating Presenter HUD */}
 				<div
 					onClick={(e) => e.stopPropagation()}
 					className="absolute right-5 bottom-4 z-40 flex items-center gap-1.5 rounded-lg border border-white/15 bg-black/75 px-2.5 py-1.5 font-mono text-xs text-white/90 backdrop-blur-md"
@@ -213,7 +247,9 @@ export function PresenterView({
 						<ChevronRight className="size-4" />
 					</button>
 					<span className="mx-1 h-3.5 w-px bg-white/20" />
-					<span className="text-white/60">{mm}:{ss}</span>
+					<span className="text-white/60">
+						{mm}:{ss}
+					</span>
 					<span className="mx-1 h-3.5 w-px bg-white/20" />
 					<button
 						type="button"
@@ -223,14 +259,16 @@ export function PresenterView({
 					>
 						<CircleDot className="size-3.5" />
 					</button>
-					<button
-						type="button"
-						onClick={() => setShowNotes((v) => !v)}
-						className={`rounded p-1 ${showNotes ? "bg-white/20" : "hover:bg-white/15"}`}
-						title="Speaker notes (N)"
-					>
-						<FileText className="size-3.5" />
-					</button>
+					{role === "presenter" ? (
+						<button
+							type="button"
+							onClick={() => setShowNotes((v) => !v)}
+							className={`rounded p-1 ${showNotes ? "bg-white/20" : "hover:bg-white/15"}`}
+							title="Speaker notes (N)"
+						>
+							<FileText className="size-3.5" />
+						</button>
+					) : null}
 					<button
 						type="button"
 						onClick={() => setBlackout((v) => !v)}

@@ -8,8 +8,6 @@
  * helpers that only the model's own modules need stay unlisted.
  */
 export {
-	assetId,
-	type AssetId,
 	border,
 	type Border,
 	BOUNDS,
@@ -20,7 +18,6 @@ export {
 	type Frame,
 	insets,
 	type Insets,
-	isValidAssetId,
 	type Layout,
 	LIMITS,
 	type PaintColor,
@@ -32,6 +29,12 @@ export {
 	typography,
 	type Typography,
 	uuid,
+	ASSET_PATH,
+	ASSET_PATH_EXTENSIONS,
+	ASSET_REF_UUID_ONLY,
+	assetRef,
+	isAssetPath,
+	isAssetUuid,
 } from "./primitives";
 export {
 	type BackgroundImage,

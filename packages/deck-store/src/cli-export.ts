@@ -6,7 +6,7 @@ import { DeckStore, slugify } from "./store";
 
 async function main() {
 	const args = process.argv.slice(2);
-	const slug = args.find((a) => !a.startsWith("-"));
+	const deckArg = args.find((a) => !a.startsWith("-"));
 	const formatIdx = args.indexOf("--format");
 	const format = (formatIdx >= 0 ? args[formatIdx + 1] : "pdf") as
 		| "pdf"
@@ -17,17 +17,21 @@ async function main() {
 	const slideIdx = args.indexOf("--slide");
 	const includeSkipped = args.includes("--include-skipped");
 
-	if (!slug || args.includes("--help") || args.includes("-h")) {
-		console.log(`Usage: pnpm export <deck-slug> [--format pdf|png|png-all|html] [--slide <1-based-index>] [--out <dir>] [--include-skipped]`);
-		process.exit(slug ? 0 : 1);
+	if (!deckArg || args.includes("--help") || args.includes("-h")) {
+		console.log(
+			`Usage: pnpm export <deck-slug-or-id> [--format pdf|png|png-all|html] [--slide <1-based-index>] [--out <dir>] [--include-skipped]`,
+		);
+		process.exit(deckArg ? 0 : 1);
 	}
 
 	const root = resolve(process.env.SLIDES_ROOT ?? process.cwd());
 	const store = new DeckStore(root);
-	const loaded = await store.loadDeck(slug);
-	const outDir = resolve(outIdx >= 0 && args[outIdx + 1] ? args[outIdx + 1]! : join(root, "exports", slug));
+	const loaded = await store.loadDeck(deckArg);
+	const outDir = resolve(
+		outIdx >= 0 && args[outIdx + 1] ? args[outIdx + 1]! : store.exportsDir(loaded.slug),
+	);
 	await mkdir(outDir, { recursive: true });
-	const assetUrl = await store.embeddedAssetUrls(slug, Object.values(loaded.doc.slides));
+	const assetUrl = await store.embeddedAssetUrls(loaded.slug, Object.values(loaded.doc.slides));
 
 	try {
 		if (format === "html") {
@@ -35,7 +39,7 @@ async function main() {
 				assetUrl,
 				includeSkipped,
 			});
-			const outPath = join(outDir, `${slug}.html`);
+			const outPath = join(outDir, `${loaded.slug}.html`);
 			await writeFile(outPath, html, "utf8");
 			console.log(`Exported ${slideCount} slides to ${outPath}`);
 		} else if (format === "pdf") {
@@ -44,16 +48,22 @@ async function main() {
 				assetUrl,
 				includeSkipped,
 			});
-			const outPath = join(outDir, `${slug}.pdf`);
+			const outPath = join(outDir, `${loaded.slug}.pdf`);
 			await writeFile(outPath, pdf);
 			console.log(`Exported ${pages} pages to ${outPath}`);
 		} else if (format === "png") {
 			const n = slideIdx >= 0 ? Number(args[slideIdx + 1]) : 1;
 			const slideId = loaded.doc.slideOrder[n - 1];
-			if (!slideId) throw new Error(`Slide ${n} not found (deck has ${loaded.doc.slideOrder.length} slides)`);
+			if (!slideId)
+				throw new Error(
+					`Slide ${n} not found (deck has ${loaded.doc.slideOrder.length} slides)`,
+				);
 			const renderer = getSharedRenderer();
 			const { png } = await exportSlidePng(renderer, loaded.doc, slideId, { assetUrl });
-			const outPath = join(outDir, `${String(n).padStart(2, "0")}-${slugify(loaded.doc.slides[slideId]!.title || "slide")}.png`);
+			const outPath = join(
+				outDir,
+				`${String(n).padStart(2, "0")}-${slugify(loaded.doc.slides[slideId]!.title || "slide")}.png`,
+			);
 			await writeFile(outPath, png);
 			console.log(`Exported slide ${n} to ${outPath}`);
 		} else if (format === "png-all") {
