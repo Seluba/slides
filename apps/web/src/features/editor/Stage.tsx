@@ -52,6 +52,7 @@ import { useStageImageImport } from "./useStageImageImport";
 import { useStageViewport } from "./useStageViewport";
 import { isTextInput } from "~/lib/textInput";
 import { clamp01 } from "~/lib/utils";
+import { cancelOnEscape } from "./core/cancelGesture";
 import { activeSlide, selectedElements } from "./core/store";
 import {
 	NO_FEEDBACK,
@@ -135,6 +136,7 @@ export function Stage() {
 		snapPool: SnapContext;
 		delta: { x: number; y: number };
 		active: boolean;
+		stopEscape?: () => void;
 	} | null>(null);
 	/** Start frames of a running move, for the overlays (the DOM already carries the offset). */
 	const [moveStart, setMoveStart] = useState<{
@@ -343,6 +345,7 @@ export function Stage() {
 				if (Math.hypot(dxScreen, dyScreen) < 3) return;
 				g.active = true;
 				e.currentTarget.setPointerCapture(e.pointerId);
+				g.stopEscape = cancelOnEscape(() => endMove(false));
 				setMoveStart({ starts: g.starts, bounds: g.bounds });
 				setHoverId(null);
 			}
@@ -389,6 +392,7 @@ export function Stage() {
 		const g = moveGesture.current;
 		moveGesture.current = null;
 		if (!g) return;
+		g.stopEscape?.();
 		for (const node of g.nodes) node.style.translate = "";
 		if (selectionLayer.current) selectionLayer.current.style.translate = "";
 		updateGuides(NO_FEEDBACK);

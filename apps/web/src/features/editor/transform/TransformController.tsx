@@ -6,6 +6,7 @@ import Moveable, {
 	type OnRotateEnd,
 } from "react-moveable";
 import type { Frame } from "@slides/deck-model";
+import { cancelOnEscape } from "../core/cancelGesture";
 
 const ROTATION_SNAP_DEG = 15;
 
@@ -39,6 +40,18 @@ interface TransformControllerProps {
 	onGesture?: (active: boolean) => void;
 }
 
+interface ActiveGesture {
+	target: HTMLElement | null;
+	style: string;
+	cancelled: boolean;
+	onGesture?: (active: boolean) => void;
+	stopEscape: () => void;
+}
+
+function restorePreview(g: ActiveGesture) {
+	if (g.target) g.target.style.cssText = g.style;
+}
+
 export function TransformController({
 	target,
 	frame,
@@ -54,9 +67,11 @@ export function TransformController({
 	const draft = useRef<Frame>(frame);
 	const gestureStart = useRef<Frame>(frame);
 	const [shiftHeld, setShiftHeld] = useState(false);
+	const active = useRef<ActiveGesture | null>(null);
+	// Not mid-gesture: a re-render (snap guides) would reset the draft and drop the resize.
 	useEffect(() => {
-		draft.current = frame;
-	}, [frame]);
+		if (!active.current) draft.current = frame;
+	}, [frame.x, frame.y, frame.width, frame.height, frame.rotation]);
 	useLayoutEffect(() => {
 		moveableRef.current?.updateRect();
 	}, [zoom, frame.x, frame.y, frame.width, frame.height, frame.rotation]);
@@ -80,9 +95,48 @@ export function TransformController({
 		a.width === b.width &&
 		a.height === b.height &&
 		a.rotation === b.rotation;
+	// Unmounted mid-gesture: drop the uncommitted preview.
+	useEffect(
+		() => () => {
+			const g = active.current;
+			if (!g) return;
+			active.current = null;
+			g.stopEscape();
+			restorePreview(g);
+			g.onGesture?.(false);
+		},
+		[],
+	);
+	const begin = () => {
+		onGesture?.(true);
+		gestureStart.current = draft.current;
+		const g: ActiveGesture = {
+			target,
+			style: target?.style.cssText ?? "",
+			cancelled: false,
+			onGesture,
+			stopEscape: () => {},
+		};
+		g.stopEscape = cancelOnEscape(() => {
+			g.cancelled = true;
+			// stopDrag fires no onResizeEnd / onRotateEnd.
+			moveableRef.current?.stopDrag();
+			if (active.current === g) finish();
+		});
+		active.current = g;
+	};
 	/** A click without movement produces no command (keeps redo history intact). */
 	const finish = () => {
+		const g = active.current;
+		active.current = null;
+		g?.stopEscape();
 		onGesture?.(false);
+		if (g?.cancelled) {
+			restorePreview(g);
+			draft.current = gestureStart.current;
+			moveableRef.current?.updateRect();
+			return;
+		}
 		if (!sameFrame(draft.current, gestureStart.current)) onCommit(draft.current);
 	};
 	// Refs are null during SSR, so the handle library never renders on the server.
@@ -128,8 +182,7 @@ export function TransformController({
 			controlPadding={rotatable ? 28 : 0}
 			renderDirections={resizable ? ["nw", "ne", "sw", "se"] : []}
 			onResizeStart={(e) => {
-				onGesture?.(true);
-				gestureStart.current = draft.current;
+				begin();
 				e.setOrigin(["%", "%"]);
 				if (e.dragStart) e.dragStart.set([draft.current.x, draft.current.y]);
 			}}
@@ -147,8 +200,7 @@ export function TransformController({
 			}
 			onResizeEnd={(_e: OnResizeEnd) => finish()}
 			onRotateStart={(e) => {
-				onGesture?.(true);
-				gestureStart.current = draft.current;
+				begin();
 				e.set(draft.current.rotation);
 			}}
 			onRotate={(e: OnRotate) => {

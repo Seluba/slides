@@ -1,6 +1,7 @@
 import type { ElementOf, Slide } from "@slides/deck-model";
 import { connectorPath } from "@slides/slide-renderer";
-import { type PointerEvent as ReactPointerEvent, useRef, useState } from "react";
+import { type PointerEvent as ReactPointerEvent, useEffect, useRef, useState } from "react";
+import { cancelOnEscape } from "./core/cancelGesture";
 import { useEditorStore } from "./core/EditorContext";
 import {
 	type Point,
@@ -44,6 +45,9 @@ export function ConnectorHandles({
 	const [draft, setDraft] = useState<{ a: Point; b: Point } | null>(null);
 	const dragging = useRef<"a" | "b" | null>(null);
 	const snapCtx = useRef<SnapContext | null>(null);
+	const stopEscape = useRef<(() => void) | null>(null);
+	const cancelRef = useRef<() => void>(() => {});
+	useEffect(() => () => cancelRef.current(), []);
 	const ends = connectorEndpoints(el);
 	if (!ends || !target) return null;
 	const shown = draft ?? ends;
@@ -81,6 +85,18 @@ export function ConnectorHandles({
 		e.currentTarget.setPointerCapture(e.pointerId);
 		setDraft({ a: ends.a, b: ends.b });
 		onGesture(true);
+		stopEscape.current = cancelOnEscape(() => cancelRef.current());
+	};
+	cancelRef.current = () => {
+		if (!dragging.current) return;
+		dragging.current = null;
+		snapCtx.current = null;
+		stopEscape.current?.();
+		stopEscape.current = null;
+		onGuides(NO_FEEDBACK);
+		onGesture(false);
+		setDraft(null);
+		restore();
 	};
 	const onMove = (e: ReactPointerEvent<HTMLButtonElement>) => {
 		const end = dragging.current;
@@ -104,6 +120,8 @@ export function ConnectorHandles({
 		e.stopPropagation();
 		dragging.current = null;
 		snapCtx.current = null;
+		stopEscape.current?.();
+		stopEscape.current = null;
 		onGuides(NO_FEEDBACK);
 		onGesture(false);
 		const next = draft;
