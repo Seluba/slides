@@ -382,6 +382,19 @@ export const codeElement = z.strictObject({
 	steps: codeStepList.default([]),
 });
 
+/**
+ * A diagram written as Mermaid text (flowchart, sequence, class, state, ER, gantt, pie, …).
+ * Renderers lay it out with Pele and scale the result to fit the element's box inside
+ * `padding`, using the deck theme's colors and body font. The model stores only the source;
+ * whether it parses is checked where the renderer is available (the store, on write).
+ */
+export const diagramElement = z.strictObject({
+	...elementCommon.shape,
+	type: z.literal("diagram"),
+	source: z.string().max(LIMITS.diagramChars),
+	padding: insets,
+});
+
 export const element = z.discriminatedUnion("type", [
 	textElement,
 	containerElement,
@@ -394,6 +407,7 @@ export const element = z.discriminatedUnion("type", [
 	videoElement,
 	tableElement,
 	codeElement,
+	diagramElement,
 ]);
 export type Element = z.infer<typeof element>;
 export type ElementType = Element["type"];
@@ -430,6 +444,7 @@ export const ELEMENT_TYPES = everyElementType([
 	"video",
 	"table",
 	"code",
+	"diagram",
 ]);
 
 /** Element payload as stored in the `elements` row: everything except id and type. */

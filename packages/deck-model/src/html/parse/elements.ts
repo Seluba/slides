@@ -1,3 +1,4 @@
+import { normalizeNewlines } from "../../code";
 import { defaultInsets, defaultStyle } from "../../defaults";
 import {
 	type Element,
@@ -11,6 +12,7 @@ import {
 import {
 	BOUNDS,
 	type Insets,
+	LIMITS,
 	type Layout,
 	type Placement,
 	type Style,
@@ -230,6 +232,35 @@ export function parseElementNode(
 					parseCommon(s, node, path, rest, parentLayout, { typography: false }),
 				),
 			);
+		case "x-diagram": {
+			checkAttrs(node, ALLOWED_ATTRS["x-diagram"], path);
+			if (node.childNodes.some(isElement))
+				throw fail(
+					"UNSUPPORTED",
+					path,
+					"<x-diagram> holds only Mermaid text; escape < as &lt; and & as &amp;",
+				);
+			// Like <x-code>: the newline after the opening tag and before the closing one is formatting.
+			const source = normalizeNewlines(
+				node.childNodes
+					.map((c) => (isText(c) ? c.value : ""))
+					.join("")
+					.replace(/^\r?\n/, "")
+					.replace(/\r?\n[ \t]*$/, ""),
+			);
+			if (!source.trim())
+				throw fail("INVALID_VALUE", path, "<x-diagram> needs Mermaid text", {
+					suggestion: "start with a diagram type line such as flowchart LR",
+				});
+			if (source.length > LIMITS.diagramChars)
+				throw fail(
+					"OUT_OF_RANGE",
+					path,
+					`diagram source is limited to ${LIMITS.diagramChars} characters`,
+				);
+			const common = parseCommon(s, node, path, decls, parentLayout, { typography: false });
+			return add({ ...common.base, id, type: "diagram", source, padding: common.padding });
+		}
 		case "table": {
 			checkAttrs(node, ALLOWED_ATTRS.table, path);
 			const common = parseCommon(s, node, path, decls, parentLayout, { typography: false });
@@ -239,7 +270,7 @@ export function parseElementNode(
 		default:
 			throw fail("UNSUPPORTED", `${parentPath} > ${tag}`, `<${tag}> is not supported`, {
 				suggestion:
-					"use div, h1-h3, p, ul/ol, x-shape, x-icon, x-connector, img, x-video, x-code or table",
+					"use div, h1-h3, p, ul/ol, x-shape, x-icon, x-connector, img, x-video, x-code, x-diagram or table",
 			});
 	}
 }

@@ -18,7 +18,7 @@ it is read whole, and every change produces a new value. It carries `theme`, `fa
 (font references), `slideOrder`, `slides` (keyed by id, each holding `rootIds` plus
 an element map), and `sections`. Elements are a discriminated union on `type`:
 `text`, `container`, `group`, `shape`, `connector`, `icon`, `image`, `svg`, `video`,
-`table`, and `code`. Coordinates live in a 1920x1080 space (`SLIDE_WIDTH` x `SLIDE_HEIGHT`),
+`table`, `code`, and `diagram`. Coordinates live in a 1920x1080 space (`SLIDE_WIDTH` x `SLIDE_HEIGHT`),
 and `emptyDeck`, `emptySlide` and `makeTextElement` build minimal starting points.
 Start from `defaultTheme`, `defaultInsets`, `defaultStyle`, and `defaultTypography` for
 sensible values rather than hand-building them; these and the builders live in
@@ -45,6 +45,10 @@ An element's optional `motionKey` is unique on its slide. A slide `transition`
 is `none`, `fade`, `push`, or `magic`. The model stores `magic`. Playback in the
 app currently crossfades it the same way as `fade`. `slide.sources` is the legacy
 transcript-link list. It is still part of the document. The transcript UI is gone.
+
+A `diagram` element holds `source` (Mermaid text, up to 10,000 characters) and `padding`.
+The model stores the text only; renderers draw it with Pele, and the store rejects a write
+whose new or changed diagram does not parse.
 
 A `code` element holds `code` (up to 20,000 characters), a `language` from
 `CODE_LANGUAGES` and a `theme` from `CODE_THEMES` (Shiki ids; `CODE_LANGUAGE_LABELS` and
@@ -147,6 +151,8 @@ accepted and stored canonically. Code steps are one JSON attribute,
 `data-steps='[{"title":"…","code":"…"}]'`, omitted when there are none. When replacing a slide
 (`existing`), a present attribute is authoritative and `data-steps=""` clears; an `<x-code>`
 that omits it keeps the steps of the existing code element with the same `data-id`.
+A diagram is `<x-diagram style="…;padding:32px">` with the escaped Mermaid text as its only
+content, under the same newline rule as `<x-code>`.
 Builds are `data-build-in`/`data-build-out="<effect> [order] [auto]"`, with optional
 `-ms` and `-delay-ms` attributes. An omitted duration means 300 ms. `order` is the stored
 value, not the 1-based step number. Clips are one JSON attribute, `data-clips='[…]'`, which

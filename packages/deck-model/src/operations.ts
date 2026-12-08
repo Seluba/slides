@@ -1,6 +1,7 @@
 import { z } from "zod";
 import {
 	codeElement,
+	diagramElement,
 	connectorElement,
 	containerElement,
 	deckDocumentShape,
@@ -165,6 +166,11 @@ export const elementChanges = z.discriminatedUnion("type", [
 				steps: true,
 			}).shape,
 		),
+	}),
+	z.strictObject({
+		type: z.literal("diagram"),
+		...commonChanges,
+		...optionalChanges(diagramElement.pick({ source: true, padding: true }).shape),
 	}),
 ]);
 export type TypedElementChanges = z.infer<typeof elementChanges>;

@@ -129,6 +129,13 @@
       "title": "Charts & local media",
       "status": "ready",
       "skipped": false
+    },
+    {
+      "id": "10000000-0000-4000-8000-000000000005",
+      "file": "05-mermaid-diagrams.html",
+      "title": "Mermaid diagrams",
+      "status": "ready",
+      "skipped": false
     }
   ]
 }

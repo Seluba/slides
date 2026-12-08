@@ -98,6 +98,11 @@ Drop files into `decks/<slug>/assets/` or copy them with `asset_import`:
 - **SVGs**: `<img src="asset:diagram.svg" data-svg data-view-box="0 0 240 240" alt="..." style="...">`
 - **Local MP4 / WebM videos**: `<x-video data-source="asset:walkthrough.mp4" alt="Demo" style="position:absolute;left:160px;top:180px;width:1280px;height:720px;object-fit:contain"></x-video>` (served with HTTP `206 Partial Content` range seeking in the viewer & presenter; YouTube IDs also supported via `youtube:<11-char-id>`).
 
+## Diagrams & Code
+
+- **Mermaid diagrams**: `<x-diagram style="position:absolute;left:128px;top:288px;width:1664px;height:560px;padding:32px">` holding Mermaid text (escape `<`, `>` and `&`). Rendered to SVG by [Pele](https://pele.run), Obsidian's Mermaid-compatible renderer, in the viewer, presenter and every export; scaled to fit the box, colored from the box or slide background and the deck theme, and typeset in the theme's body font. Invalid Mermaid is rejected on write with the parser's line and column.
+- **Syntax-highlighted code**: `<x-code language="typescript" theme="github-dark" data-line-numbers data-highlights="|2|4-5">` is highlighted by [Shiki](https://shiki.style) (27 languages, 15 themes), with stepped line highlights and code steps while presenting.
+
 ## CLI Exports
 
 Export from the viewer's **Export** menu, via `deck_export`, or directly from the terminal (writes under `decks/<slug>/exports/` by default):

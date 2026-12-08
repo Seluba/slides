@@ -395,6 +395,38 @@ describe("DeckStore + L3 Services (BASE_LAYER §3–§8, §12, N3, N4, N8)", () 
 		expect(repFuture.reset).toBe(true);
 	});
 
+	it("accepts a Mermaid diagram, rejects a broken one, and never blocks on an untouched one", async () => {
+		const created = await store.createDeck({ title: "Diagram Deck", preset: "ink" });
+		const s1 = created.doc.slideOrder[0]!;
+		const html = (source: string) =>
+			`<section id="${s1}" data-slider-format="1" style="background:#0f0f10;display:block;padding:0px"><x-diagram style="position:absolute;left:128px;top:128px;width:1664px;height:600px;padding:32px">\n${source}\n</x-diagram><aside></aside></section>`;
+		const write = (baseRev: string, source: string) =>
+			service.applyCommand({
+				deck: "diagram-deck",
+				baseRev,
+				tool: "slides_write",
+				label: "Write diagram",
+				actor: "agent",
+				sessionId: "sess-1",
+				targetSlideIds: [s1],
+				replaceSlides: [{ id: s1, html: html(source) }],
+			});
+
+		const ok = await write(created.rev, "flowchart LR\n  A[Draft] --&gt; B[Ship]");
+		const diagram = Object.values((await service.load("diagram-deck")).doc.slides[s1]!.elements).find(
+			(el) => el.type === "diagram",
+		);
+		expect(diagram).toMatchObject({ source: "flowchart LR\n  A[Draft] --> B[Ship]" });
+
+		await expect(write(ok.rev, "flowchart LR\n  A[ --&gt; ")).rejects.toMatchObject({
+			code: "VALIDATION",
+			errors: [{ code: "INVALID_VALUE", slideId: s1 }],
+		});
+		await expect(write(ok.rev, "not a diagram")).rejects.toMatchObject({ code: "VALIDATION" });
+		// The rejected writes left the deck as it was.
+		expect((await service.load("diagram-deck")).rev).toBe(ok.rev);
+	});
+
 	it("resolves deck by slug, decks/<slug>, decks/<slug>/, or UUID and rejects invalid locators with NOT_FOUND", async () => {
 		const created = await store.createDeck({ title: "Talk", slug: "talk" });
 		const id = created.doc.id;

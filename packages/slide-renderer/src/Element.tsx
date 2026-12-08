@@ -17,6 +17,7 @@ import {
 import { shapePath, strokeDashArray } from "./shapes";
 import { roughPolygonPaths, roughPolylinePath, sketchOptions } from "./rough";
 import { CodeBlock } from "./code";
+import { DiagramBlock } from "./diagram";
 import { renderIcon } from "./icons";
 
 export interface ElementProps {
@@ -409,6 +410,8 @@ export function ElementView({ element: el, ...shared }: ElementProps): ReactNode
 		}
 		case "code":
 			return <CodeBlock element={el} step={shared.codeStep?.(el)} base={base} data={data} />;
+		case "diagram":
+			return <DiagramBlock element={el} slide={slide} resolver={resolver} base={base} data={data} />;
 		case "table":
 			return (
 				<table

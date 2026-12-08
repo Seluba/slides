@@ -9,13 +9,13 @@ import {
 	SLIDE_ROOT_CSS,
 	boundaryStyles,
 	compileStep,
-	preloadDeckCodeSyntax,
 	renderStaticSlideDocument,
 	renderStaticSlideMarkup,
 	staticHtmlDocument,
 } from "@slides/slide-renderer";
 import { type ChromiumRenderer, settleStaticPage } from "./chromium";
 import { StoreError } from "./errors";
+import { preloadDeckRendering } from "./diagrams";
 import { embeddedFontFaceCss } from "./fonts";
 import type { AssetUrlResolver } from "./render";
 import { screenshotSlide } from "./storyboard";
@@ -48,7 +48,7 @@ export async function exportPdf(
 	const ids = exportableIds(doc, opts);
 	const [fontFaceCss] = await Promise.all([
 		embeddedFontFaceCss(),
-		preloadDeckCodeSyntax(doc, ids),
+		preloadDeckRendering(doc, ids),
 	]);
 	const html = staticHtmlDocument({
 		title: doc.title,
@@ -86,7 +86,7 @@ export async function exportSlidePng(
 	if (!doc.slides[slideId]) throw new StoreError("NOT_FOUND", `Slide ${slideId} not found`);
 	const [fontFaceCss] = await Promise.all([
 		embeddedFontFaceCss(),
-		preloadDeckCodeSyntax(doc, [slideId]),
+		preloadDeckRendering(doc, [slideId]),
 	]);
 	return renderer.withPage({ timeoutMs: opts.timeoutMs ?? 30_000 }, async (page) => {
 		await page.setContent(
@@ -107,7 +107,7 @@ export async function exportAllPngs(
 	const ids = exportableIds(doc, opts);
 	const [fontFaceCss] = await Promise.all([
 		embeddedFontFaceCss(),
-		preloadDeckCodeSyntax(doc, ids),
+		preloadDeckRendering(doc, ids),
 	]);
 	const results: Array<{ index: number; slideId: string; title: string; png: Uint8Array }> = [];
 	for (const [index, slideId] of ids.entries()) {
@@ -143,7 +143,7 @@ export async function exportStandaloneHtml(
 	const ids = exportableIds(doc, opts);
 	const [fontFaceCss] = await Promise.all([
 		embeddedFontFaceCss(),
-		preloadDeckCodeSyntax(doc, ids),
+		preloadDeckRendering(doc, ids),
 	]);
 
 	const slideHtmls: string[] = [];

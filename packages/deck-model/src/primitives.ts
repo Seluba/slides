@@ -263,6 +263,7 @@ export const LIMITS = {
 	facesPerDeck: 4,
 	buildOrderMax: 50,
 	codeChars: 20_000,
+	diagramChars: 10_000,
 	codeHighlightSteps: 20,
 	/** Snapshots after the first one a code element may step through. */
 	codeSteps: 30,

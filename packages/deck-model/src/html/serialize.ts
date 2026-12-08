@@ -435,6 +435,16 @@ function serializeElement(slide: Slide, id: string, r: Resolver, depth: number):
 			// The code sits between newlines the parser strips, so its own whitespace survives.
 			return `${nl}<x-code${attrString(attrs)}>\n${escapeText(el.code)}\n</x-code>`;
 		}
+		case "diagram": {
+			const style = serializeDeclarations([
+				...placementDecls(el.placement),
+				...styleDecls(el.style, r, { fillAsBackground: true }),
+				["padding", insetsNonZero(el.padding)],
+				visibilityDecl(el),
+			]);
+			// The source sits between newlines the parser strips, so its own whitespace survives.
+			return `${nl}<x-diagram${attrString([...commonAttrs(el), ["style", style]])}>\n${escapeText(el.source)}\n</x-diagram>`;
+		}
 		case "table": {
 			const style = serializeDeclarations([
 				...placementDecls(el.placement),

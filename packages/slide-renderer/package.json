@@ -18,6 +18,7 @@
 		"@shikijs/themes": "4.5.0",
 		"@slides/deck-model": "workspace:*",
 		"lucide-react": "catalog:",
+		"pele": "1.13.0",
 		"react": "catalog:",
 		"react-dom": "catalog:"
 	},

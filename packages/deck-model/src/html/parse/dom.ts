@@ -56,6 +56,7 @@ export const ALLOWED_ATTRS = {
 		"data-highlights",
 		"data-steps",
 	]),
+	"x-diagram": new Set<string>([]),
 	table: new Set<string>([]),
 	text: new Set(["data-node-id"]),
 };

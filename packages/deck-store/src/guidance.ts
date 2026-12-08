@@ -79,7 +79,15 @@ Use real typographic punctuation (curly quotes, en dashes for ranges, em dashes,
 Pick ONE surface treatment for the deck (flat with 1px hairlines, soft shadows, or tinted panels) and use it consistently. Radius: 8–16px on cards; a circle is a square with radius = half its size (border-radius takes px only, at most 540).
 Borders apply to all four sides; there is no border-top or border-left per side. A left accent bar is a 6–8px wide painted div beside or pinned over the card; a rule under a heading is a 2–4px tall painted div.
 Styles are a closed subset; unsupported CSS declarations reject the write. No classes, style sheets, CSS variables, margin or z-index. Source order is paint order. Only rotate(Ndeg) transforms; filter and backdrop-filter take blur(Npx) only.`,
-	diagrams: `Use editable boxes, <x-connector> edges and separate deck text labels for flowcharts, timelines, trees and system maps. Branching, cross-links or more than four leaves need pinned boxes in a display:block host with explicit width/height (for example 1664×700px under a 72px heading). Put background and connectors before boxes and labels in source order.
+	diagrams: `Two ways to draw a diagram. Pick <x-diagram> when the structure is what matters (flows with branches, sequences, state machines, class/ER models, gantt, timelines, mindmaps, git graphs, quadrants, pies) and layout can be automatic; pick boxes and connectors when positions, sizes or per-part animation matter.
+
+<x-diagram>: Mermaid text laid out by Pele. <x-diagram style="position:absolute;left:128px;top:288px;width:1664px;height:560px;padding:32px;border-radius:16px">, then the Mermaid source as escaped text on its own lines (write --> as --&gt;, <br/> as &lt;br/&gt;, & as &amp;), then </x-diagram>. It takes placement, background, border, border-radius, box-shadow, opacity and padding only; no attributes beyond the common ones.
+- The first line names the type: flowchart LR|TD, sequenceDiagram, classDiagram, stateDiagram-v2, erDiagram, gantt, pie, mindmap, timeline, gitGraph, quadrantChart, xychart-beta, journey, kanban, architecture-beta and the other Mermaid 12 types. Invalid Mermaid rejects the write with the parser's line and column.
+- The drawing scales to fill its box and keeps its aspect ratio, so text size follows from how much you draw: text is 16px at natural size. Match the box to the diagram's shape (LR flows in a wide box, TD flows and sequences in a tall one) and keep it small enough to read: about 5 nodes along the long axis of a 1664px box and short labels (1–3 words) keep text at 24px or more. Split a larger diagram over two slides.
+- Colors come from the box's background (or the slide's when it has none) and the theme accent, and read on light and dark alike; text uses the theme's body font. Leave Mermaid theme config, classDef and style lines out unless the user asks for specific colors. Links, click handlers and images in the source are ignored.
+- A diagram is one object: it builds and animates as a whole. Always check it with slide_render.
+
+Boxes and connectors: use editable boxes, <x-connector> edges and separate deck text labels for flowcharts, timelines, trees and system maps. Branching, cross-links or more than four leaves need pinned boxes in a display:block host with explicit width/height (for example 1664×700px under a 72px heading). Put background and connectors before boxes and labels in source order.
 1. Size each box to its text: at least 200px wide for 24px text, plus ~16px per char of longest word, and lines × font-size × 1.3 + 32px tall.
 2. Route every edge from one box's edge midpoint to another's using straight, hv, vh, or elbow. Pin each connector at left:0px;top:0px with the host's full width/height and set x1/y1/x2/y2 in host coordinates. Stroke is border:Npx solid|dashed COLOR; head-start/head-end = none|open|filled; optional sketch="architect|artist|cartoonist".
 3. Use svg_create only for curves or illustrations, and put text labels in real deck <p> elements over the SVG.`,
@@ -130,6 +138,19 @@ export const SLIDES_EXAMPLES: Partial<Record<SlidesReferenceTopic, string>> = {
   <aside>Speaker notes go here.</aside>
 </section>`,
 	diagrams: `<section id="SLIDE_ID" data-slider-format="1" style="background:#fbfbf8;padding:128px;display:flex;flex-direction:column;gap:40px">
+  <h2 style="font-size:72px;line-height:1.1;color:#14213d">How a request is handled</h2>
+  <x-diagram style="width:1664px;height:560px;padding:32px;background:#ffffff;border:1px solid #d9dcd8;border-radius:16px">
+flowchart LR
+  A[Request] --&gt; B{Cached?}
+  B --&gt;|yes| C[Serve copy]
+  B --&gt;|no| D[Render page]
+  D --&gt; C
+</x-diagram>
+  <aside></aside>
+</section>
+
+Boxes and connectors:
+<section id="SLIDE_ID" data-slider-format="1" style="background:#fbfbf8;padding:128px;display:flex;flex-direction:column;gap:40px">
   <h2 style="font-size:72px;line-height:1.1;color:#14213d">A two-step process</h2>
   <div style="display:block;width:1664px;height:500px">
     <x-connector x1="480" y1="160" x2="880" y2="160" route="straight" head-end="filled" sketch="artist" style="position:absolute;left:0px;top:0px;width:1664px;height:500px;border:3px solid #14213d"></x-connector>

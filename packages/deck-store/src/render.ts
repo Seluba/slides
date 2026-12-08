@@ -1,10 +1,10 @@
 import { type DeckDocument, SLIDE_WIDTH } from "@slides/deck-model";
 import {
 	compileStep,
-	preloadDeckCodeSyntax,
 	renderStaticSlideDocument,
 } from "@slides/slide-renderer";
 import { type CaptureResult, ChromiumRenderer } from "./chromium";
+import { preloadDeckRendering } from "./diagrams";
 import { embeddedFontFaceCss } from "./fonts";
 import { storyboardCellWidth } from "./storyboard";
 
@@ -24,7 +24,7 @@ export async function captureSlide(
 ): Promise<CaptureResult> {
 	const [fontFaceCss] = await Promise.all([
 		embeddedFontFaceCss(),
-		preloadDeckCodeSyntax(input.doc, [input.slideId]),
+		preloadDeckRendering(input.doc, [input.slideId]),
 	]);
 	const html = renderStaticSlideDocument({
 		doc: input.doc,

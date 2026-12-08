@@ -9,6 +9,7 @@ import {
 	parseDeckDocument,
 	parseSlideHtml,
 } from "@slides/deck-model";
+import { diagramDiagnostics } from "./diagrams";
 import { StoreError } from "./errors";
 import type { DeckEventBus, DeckWatcher } from "./events";
 import { atomicWriteFile } from "./lock";
@@ -332,6 +333,26 @@ export class DeckService {
 			} catch (err) {
 				const msg = err instanceof Error ? err.message : String(err);
 				throw new StoreError("VALIDATION", msg);
+			}
+
+			const diagramErrors = await diagramDiagnostics(
+				loaded.doc,
+				applied.doc,
+				applied.changedSlideIds,
+			);
+			if (diagramErrors.length) {
+				const errors = diagramErrors.map((d) => ({
+					message: `Mermaid: ${d.message}${d.line ? ` (diagram line ${d.line}, column ${d.column})` : ""}`,
+					path: `x-diagram[data-id="${d.elementId}"]`,
+					code: "INVALID_VALUE",
+					slideId: d.slideId,
+				}));
+				throw new StoreError(
+					"VALIDATION",
+					`Invalid diagram: ${errors.map((e) => e.message).join("; ")}`,
+					{ diagnostics: errors },
+					{ errors },
+				);
 			}
 
 			const saved = await this.store.saveDeckUnlocked(slug, applied.doc, {
