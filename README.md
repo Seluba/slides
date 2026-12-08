@@ -202,3 +202,11 @@ pnpm mcp             # start stdio MCP server
 pnpm typecheck       # TypeScript check across all packages and web app
 pnpm test            # run unit & integration tests across all packages
 ```
+
+## License
+
+Copyright (C) 2026 Raphael Lüthy
+
+This program is free software: you can redistribute it and/or modify it under the terms of the GNU Affero General Public License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later version. See [LICENSE](LICENSE) for the full text.
+
+The bundled Paper Mono fonts are licensed separately under the SIL Open Font License 1.1 (see `PaperMono-OFL.txt`).
