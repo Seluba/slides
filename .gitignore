@@ -13,3 +13,4 @@ exports/
 .DS_Store
 .env
 .env.local
+/decks/
