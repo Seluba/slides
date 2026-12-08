@@ -1,0 +1,22 @@
+services:
+  slides:
+    build:
+      context: .devcontainer
+      dockerfile: Dockerfile
+    working_dir: /workspaces/slides
+    ports:
+      # Bind only to host loopback so local-mode viewer and /mcp stay local to this machine
+      - "127.0.0.1:4321:4321"
+    environment:
+      HOST: "0.0.0.0"
+      PORT: "4321"
+      PLAYWRIGHT_BROWSERS_PATH: "/opt/pw-browsers"
+      SLIDES_ALLOWED_HOSTS: "${SLIDES_ALLOWED_HOSTS:-}"
+    volumes:
+      - .:/workspaces/slides
+      - slides-pnpm-store:/pnpm/store
+    command: sh -c "pnpm install && pnpm dev"
+    init: true
+
+volumes:
+  slides-pnpm-store:

@@ -47,40 +47,33 @@ pnpm playwright:install   # downloads Chromium for visual review & PDF/PNG expor
 pnpm dev                  # opens viewer at http://127.0.0.1:4321
 ```
 
-## Quick start (Dev Container)
+## Quick start (Dev Container or Docker — no local deps)
 
-1. Open this repository in VS Code, Cursor, or GitHub Codespaces.
-2. Choose **Reopen in Container** — `.devcontainer/devcontainer.json` installs Node 24, pnpm, Playwright Chromium + Linux dependencies, runs `pnpm install`, and forwards port `4321`.
-3. Start the viewer:
-   ```bash
-   pnpm dev
-   ```
+### Option A: VS Code / Cursor / Codespaces Dev Container
+1. Open this repository and choose **Reopen in Container**.
+2. `.devcontainer/devcontainer.json` builds an image with Node 24, pnpm, and Playwright Chromium pre-installed, runs `pnpm install`, auto-starts the viewer + `/mcp` via `.devcontainer/start-dev.sh`, and forwards port `4321` (auto-opening the preview).
+
+### Option B: Docker Compose (run server + Chromium in Docker, drive from host agent)
+```bash
+docker compose up
+```
+This binds **`127.0.0.1:4321`** on your host for both the web viewer (`http://127.0.0.1:4321`) and Streamable HTTP MCP (`http://127.0.0.1:4321/mcp`), sharing `decks/` live with your workspace without installing Node, pnpm, or Chromium on the host.
 
 ## Connect your coding agent (MCP + Skill)
 
 This repo ships:
-- **MCP config**: [`.mcp.json`](.mcp.json) (Claude Code / Cursor / T3 Code / Antigravity) and [`.vscode/mcp.json`](.vscode/mcp.json) (VS Code)
+- **MCP config**: [`.mcp.json`](.mcp.json) (Claude Code / Cursor / T3 Code / Antigravity) and [`.vscode/mcp.json`](.vscode/mcp.json) (VS Code) — pre-configured for the in-webserver Streamable HTTP endpoint at `http://127.0.0.1:4321/mcp`, so both host and containerized agents work without extra setup.
 - **Agent Skill**: [`.agents/skills/slides/SKILL.md`](.agents/skills/slides/SKILL.md) and [`.claude/skills/slides/SKILL.md`](.claude/skills/slides/SKILL.md)
-
-The default stdio MCP server runs via:
-
-```bash
-pnpm --silent mcp
-```
-
-Or connect an HTTP-capable MCP client to `http://127.0.0.1:4321/mcp` while `pnpm dev` or `pnpm start` is running.
 
 ### Manual MCP registration examples
 
-- **Claude Code** (auto-reads `.mcp.json`, or register explicitly):
-  ```bash
-  claude mcp add slides -- pnpm --silent mcp
-  ```
-- **Codex CLI**:
-  ```bash
-  codex mcp add slides -- pnpm --silent mcp
-  ```
-- **Cursor / Windsurf / Antigravity**: point your MCP config at `{ "command": "pnpm", "args": ["--silent", "mcp"] }` with working directory set to this repo (or set env `SLIDES_ROOT=/abs/path/to/repo`).
+- **Streamable HTTP (recommended when viewer/container is running):**
+  - **Claude Code**: `claude mcp add --transport http slides http://127.0.0.1:4321/mcp`
+  - **Cursor / VS Code / T3 Code / Antigravity**: auto-reads `.mcp.json` / `.vscode/mcp.json` (`http://127.0.0.1:4321/mcp`).
+- **Stdio (headless, no web server needed):**
+  - **Claude Code**: `claude mcp add slides -- pnpm --silent mcp`
+  - **Codex CLI**: `codex mcp add slides -- pnpm --silent mcp`
+  - **Other MCP clients**: `{ "command": "pnpm", "args": ["--silent", "mcp"] }` with working directory set to this repo (or `SLIDES_ROOT=/abs/path/to/repo`).
 
 ## MCP Tools, Resources & Prompts
 
