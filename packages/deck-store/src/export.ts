@@ -16,13 +16,14 @@ import {
 import { type ChromiumRenderer, settleStaticPage } from "./chromium";
 import { StoreError } from "./errors";
 import { preloadDeckRendering } from "./diagrams";
-import { embeddedFontFaceCss } from "./fonts";
+import { type CustomFontEntry, embeddedFontFaceCss } from "./fonts";
 import type { AssetUrlResolver } from "./render";
 import { screenshotSlide } from "./storyboard";
 
 export interface ExportOptions {
 	includeSkipped?: boolean;
 	assetUrl: AssetUrlResolver;
+	customFonts?: readonly CustomFontEntry[];
 	timeoutMs?: number;
 }
 
@@ -47,8 +48,8 @@ export async function exportPdf(
 ): Promise<{ pdf: Uint8Array; pages: number }> {
 	const ids = exportableIds(doc, opts);
 	const [fontFaceCss] = await Promise.all([
-		embeddedFontFaceCss(),
-		preloadDeckRendering(doc, ids),
+		embeddedFontFaceCss(opts.customFonts),
+		preloadDeckRendering(doc, ids, opts.customFonts),
 	]);
 	const html = staticHtmlDocument({
 		title: doc.title,
@@ -85,8 +86,8 @@ export async function exportSlidePng(
 ): Promise<{ slideId: string; png: Uint8Array }> {
 	if (!doc.slides[slideId]) throw new StoreError("NOT_FOUND", `Slide ${slideId} not found`);
 	const [fontFaceCss] = await Promise.all([
-		embeddedFontFaceCss(),
-		preloadDeckRendering(doc, [slideId]),
+		embeddedFontFaceCss(opts.customFonts),
+		preloadDeckRendering(doc, [slideId], opts.customFonts),
 	]);
 	return renderer.withPage({ timeoutMs: opts.timeoutMs ?? 30_000 }, async (page) => {
 		await page.setContent(
@@ -106,8 +107,8 @@ export async function exportAllPngs(
 ): Promise<Array<{ index: number; slideId: string; title: string; png: Uint8Array }>> {
 	const ids = exportableIds(doc, opts);
 	const [fontFaceCss] = await Promise.all([
-		embeddedFontFaceCss(),
-		preloadDeckRendering(doc, ids),
+		embeddedFontFaceCss(opts.customFonts),
+		preloadDeckRendering(doc, ids, opts.customFonts),
 	]);
 	const results: Array<{ index: number; slideId: string; title: string; png: Uint8Array }> = [];
 	for (const [index, slideId] of ids.entries()) {
@@ -142,8 +143,8 @@ export async function exportStandaloneHtml(
 ): Promise<{ html: string; slideCount: number }> {
 	const ids = exportableIds(doc, opts);
 	const [fontFaceCss] = await Promise.all([
-		embeddedFontFaceCss(),
-		preloadDeckRendering(doc, ids),
+		embeddedFontFaceCss(opts.customFonts),
+		preloadDeckRendering(doc, ids, opts.customFonts),
 	]);
 
 	const slideHtmls: string[] = [];

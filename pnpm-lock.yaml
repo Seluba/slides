@@ -294,6 +294,37 @@ importers:
         specifier: 'catalog:'
         version: 4.1.11(@types/node@24.19.1)(jsdom@30.1.3)(vite@8.4.1(@types/node@24.19.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15))
 
+  packages/cli:
+    dependencies:
+      '@modelcontextprotocol/sdk':
+        specifier: 1.32.1
+        version: 1.32.1(zod@4.6.5)
+      '@napi-rs/canvas':
+        specifier: 1.0.10
+        version: 1.0.10
+      '@slides/deck-model':
+        specifier: workspace:*
+        version: link:../deck-model
+      '@slides/deck-store':
+        specifier: workspace:*
+        version: link:../deck-store
+      '@slides/mcp-server':
+        specifier: workspace:*
+        version: link:../mcp-server
+    devDependencies:
+      '@types/node':
+        specifier: 'catalog:'
+        version: 24.19.1
+      tsx:
+        specifier: 'catalog:'
+        version: 4.23.15
+      typescript:
+        specifier: 'catalog:'
+        version: 5.9.3
+      vitest:
+        specifier: 'catalog:'
+        version: 4.1.11(@types/node@24.19.1)(jsdom@30.1.3)(vite@8.4.1(@types/node@24.19.1)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15))
+
   packages/deck-model:
     dependencies:
       parse5:

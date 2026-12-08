@@ -6,6 +6,7 @@ import { nitro } from "nitro/vite";
 import { defineConfig } from "vite";
 
 const srcDir = fileURLToPath(new URL("./src", import.meta.url));
+const isBinaryBuild = process.env.SLIDES_BUILD_TARGET === "binary";
 
 export default defineConfig({
 	resolve: {
@@ -14,23 +15,22 @@ export default defineConfig({
 		},
 	},
 	optimizeDeps: {
-		exclude: ["@napi-rs/canvas", "playwright", "@slides/deck-store", "@slides/mcp-server"],
+		exclude: ["@napi-rs/canvas", "@slides/deck-store", "@slides/mcp-server"],
 	},
 	ssr: {
-		external: [
-			"@napi-rs/canvas",
-			"playwright",
-			"playwright-core",
-			"isomorphic-dompurify",
-			"echarts",
-			"svgo",
-		],
+		external: ["@napi-rs/canvas", "echarts", "svgo"],
 	},
 	plugins: [
 		tanstackStart(),
 		nitro({
-			preset: "node-server",
-			traceDeps: ["css-tree*", "isomorphic-dompurify*"],
+			preset: isBinaryBuild ? "standard" : "node-server",
+			...(isBinaryBuild
+				? {
+						serveStatic: false,
+						output: { dir: ".output-binary" },
+					}
+				: {}),
+			traceDeps: ["css-tree*"],
 		}),
 		viteReact(),
 		tailwindcss(),

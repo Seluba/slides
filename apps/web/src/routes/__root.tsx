@@ -30,7 +30,10 @@ export const Route = createRootRouteWithContext<RouterContext>()({
 			{ name: "color-scheme", content: "light dark" },
 			{ title: "Slides — Local HTML Presentations" },
 		],
-		links: [{ rel: "stylesheet", href: themeCss }],
+		links: [
+			{ rel: "stylesheet", href: themeCss },
+			{ rel: "stylesheet", href: "/api/fonts/stylesheet.css" },
+		],
 	}),
 	component: RootComponent,
 	notFoundComponent: () => (

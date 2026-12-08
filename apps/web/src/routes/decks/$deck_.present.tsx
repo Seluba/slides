@@ -13,6 +13,16 @@ const presentSearch = z.object({
 export const Route = createFileRoute("/decks/$deck_/present")({
 	validateSearch: presentSearch,
 	loader: ({ params }) => getDeck({ data: { deck: params.deck } }),
+	head: ({ loaderData }) => ({
+		links: loaderData
+			? [
+					{
+						rel: "stylesheet",
+						href: `/api/decks/${encodeURIComponent(loaderData.slug)}/fonts/stylesheet.css`,
+					},
+				]
+			: [],
+	}),
 	component: DeckPresentPage,
 });
 

@@ -1,6 +1,9 @@
 node_modules/
 dist/
 .output/
+.output-binary/
+.cache/
+packages/cli/.generated/
 .nitro/
 .tanstack/
 .vite/

@@ -37,7 +37,83 @@ No auth. No database. No cloud storage. No upload flow. Every deck is plain file
   - Add extra trusted hostnames or `*.suffix` patterns via `SLIDES_ALLOWED_HOSTS` (comma-separated).
 - **Local trust assumption**: because there is no login or token in local mode, **any local process on your machine (or anything able to reach your forwarded port with an allowed Host) can read and modify decks via the web API or `/mcp`**. Do not expose the server directly to an untrusted network.
 
-## Quick start (Local)
+## Portable Single Binary (macOS Apple Silicon & Linux)
+
+You don't need to copy this repository into your presentation projects. Build a self-contained `slides` binary once (targets: `darwin-arm64`, `linux-x64`, `linux-arm64`) and run it inside **any** folder:
+
+```bash
+pnpm build:binary      # builds dist/slides (current host)
+pnpm build:binaries    # builds dist/slides-darwin-arm64, slides-linux-x64, slides-linux-arm64
+```
+
+Install onto your `PATH` (e.g. `cp dist/slides /usr/local/bin/slides`), then use it in any project:
+
+```bash
+cd ~/projects/my-talk
+slides init --starter   # creates decks/, fonts/, .mcp.json, and .agents/skills/slides/SKILL.md
+slides                  # starts local viewer, presenter, and HTTP /mcp for ./decks
+slides mcp              # stdio MCP server pointed at the current directory (or --root <dir>)
+slides export my-deck --format pdf   # pdf | png | png-all | html
+slides setup            # verifies system Chrome/Chromium or downloads chrome-headless-shell
+slides doctor           # checks workspace, custom fonts, Chromium, and native canvas
+```
+
+Visual captures (`slide_render`, `slide_render_animation`) and PDF/PNG exports talk to Chrome/Chromium directly over Chrome DevTools Protocol (CDP) — no Playwright driver required. `slides` automatically uses an installed Chrome/Chromium/Brave/Edge, a cached Playwright browser, or the headless shell downloaded by `slides setup`.
+
+## Portable Docker Image (`linux/amd64` & `linux/arm64`)
+
+The root [`Dockerfile`](Dockerfile) builds a self-contained runtime image containing the compiled `slides` binary + Debian Chromium (no Node, pnpm, or source code in the final image), and [`.github/workflows/release-binaries.yml`](.github/workflows/release-binaries.yml) publishes multi-arch images to `ghcr.io/<owner>/<repo>` on `v*` tags.
+
+Build locally (or pull from GHCR):
+
+```bash
+docker build -t slides .
+```
+
+Run against **any** presentation folder on your machine (pass `-u "$(id -u):$(id -g)"` so created files match your host user):
+
+```bash
+# Viewer + presenter + HTTP /mcp on http://127.0.0.1:4321
+docker run --rm -it \
+  -p 127.0.0.1:4321:4321 \
+  -u "$(id -u):$(id -g)" \
+  -v "$PWD:/work" \
+  slides
+
+# Scaffold a new project (decks/, fonts/, .mcp.json, agent skill)
+docker run --rm -u "$(id -u):$(id -g)" -v "$PWD:/work" slides init --starter --mcp http
+
+# Export PDF / PNG / standalone HTML without installing Chromium on the host
+docker run --rm -u "$(id -u):$(id -g)" -v "$PWD:/work" slides export my-deck --format pdf
+
+# Stdio MCP directly inside the container
+docker run --rm -i -u "$(id -u):$(id -g)" -v "$PWD:/work" slides mcp
+```
+
+## Custom Fonts
+
+Alongside the 6 bundled fonts (`Inter`, `Geist`, `IBM Plex Sans`, `Geist Mono`, `IBM Plex Mono`, `Paper Mono`), drop `.woff2`, `.woff`, `.ttf`, or `.otf` files into either:
+
+- **`fonts/`** (workspace-wide, available to every deck in the project)
+- **`decks/<slug>/fonts/`** (deck-scoped; overrides workspace fonts with the same `fontId`/weight/style)
+
+Family names, weights, and italic styles are inferred automatically from filenames (e.g. `SpaceGrotesk-Bold.woff2`, `Fraunces-SemiBoldItalic.ttf`, `BrandSans[wght].woff2`), or you can add an optional `fonts.json` manifest in the same folder:
+
+```json
+[
+  {
+    "fontId": "brand-sans",
+    "family": "ACME Sans",
+    "file": "ACME-Bold.woff2",
+    "weight": "700",
+    "style": "normal"
+  }
+]
+```
+
+Custom fonts work automatically across the web viewer & presenter, editor font pickers, Chromium `slide_render` captures, ECharts `chart_create`, Pele Mermaid diagrams, PDF/PNG exports, standalone offline HTML exports, and MCP (`fonts_list` / `font_import`).
+
+## Quick start (Local dev)
 
 Requires **Node ≥ 22** (Node 24 recommended) and **pnpm**.
 
@@ -84,7 +160,7 @@ This repo ships:
 | **Themes** | `themes_list`, `theme_get`, `theme_apply`, `theme_swap` (remaps slide colors) |
 | **Animations** | `slide_animate` (`id`, `baseRev`, `appear`/`disappear`/`preset`/`keyframes`/`clear`) |
 | **Visual Inspection** | `slide_render` (`baseRev`, 1–3 `ids`, static or `afterStep`), `slide_render_animation` (`baseRev`, `id`, timestamped WAAPI storyboard) |
-| **Local Media & Charts** | `assets_list`, `asset_import` (local `path` copy; `url` returns `UNAVAILABLE`), `chart_create` (Apache ECharts 2× PNG), `svg_create` (sanitized SVG) |
+| **Local Media & Charts** | `assets_list`, `asset_import` (local `path` copy; `url` returns `UNAVAILABLE`), `fonts_list`, `font_import`, `chart_create` (Apache ECharts 2× PNG), `svg_create` (sanitized SVG) |
 | **Comments** | `comments_list`, `comment_reply` (requires `commentVersion`; only people resolve) |
 | **Exports & Docs** | `deck_export` (`pdf`, `png`, `png-all`, `html` → `decks/<slug>/exports/`), `slides_reference` |
 | **MCP Resources** | `slides://view` (active viewer context), `slides://decks/{deck}/comments`, `slides://decks/{deck}/comments/{id}` |
@@ -117,10 +193,12 @@ pnpm export demo --format html      # decks/demo/exports/demo.html (single offli
 ## Scripts
 
 ```bash
-pnpm dev          # TanStack Start dev server + SSE + /mcp (http://127.0.0.1:4321)
-pnpm build        # production Vite + Nitro build (.output/server/index.mjs)
-pnpm start        # run built Nitro server
-pnpm mcp          # start stdio MCP server
-pnpm typecheck    # TypeScript check across all packages and web app
-pnpm test         # run unit & integration tests across all packages
+pnpm dev             # TanStack Start dev server + SSE + /mcp (http://127.0.0.1:4321)
+pnpm build           # production Vite + Nitro build (.output/server/index.mjs)
+pnpm build:binary    # single native binary for current host (dist/slides)
+pnpm build:binaries  # native binaries for darwin-arm64, linux-x64, and linux-arm64
+pnpm start           # run built Nitro server
+pnpm mcp             # start stdio MCP server
+pnpm typecheck       # TypeScript check across all packages and web app
+pnpm test            # run unit & integration tests across all packages
 ```

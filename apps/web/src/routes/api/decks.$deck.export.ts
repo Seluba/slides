@@ -28,10 +28,12 @@ export const Route = createFileRoute("/api/decks/$deck/export")({
 					loaded.slug,
 					Object.values(loaded.doc.slides),
 				);
+				const customFonts = store.listCustomFonts(loaded.slug);
 
 				if (format === "html") {
 					const { html } = await exportStandaloneHtml(loaded.doc, {
 						assetUrl,
+						customFonts,
 						includeSkipped,
 					});
 					return new Response(html, {
@@ -47,6 +49,7 @@ export const Route = createFileRoute("/api/decks/$deck/export")({
 					const renderer = getSharedRenderer();
 					const { pdf } = await exportPdf(renderer, loaded.doc, {
 						assetUrl,
+						customFonts,
 						includeSkipped,
 					});
 					return new Response(new Uint8Array(pdf), {
@@ -66,6 +69,7 @@ export const Route = createFileRoute("/api/decks/$deck/export")({
 					const renderer = getSharedRenderer();
 					const { png } = await exportSlidePng(renderer, loaded.doc, target, {
 						assetUrl,
+						customFonts,
 					});
 					return new Response(new Uint8Array(png), {
 						status: 200,

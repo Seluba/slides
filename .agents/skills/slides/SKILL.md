@@ -26,7 +26,7 @@ Use the `slides` MCP server to build and iterate on 1920×1080 `slider-html/1` s
    - **Themes:** inspect with `themes_list` / `theme_get`, switch metadata with `theme_apply`, or remap all existing slide colors automatically with `theme_swap`.
    - **Design rules (1920×1080):**
      - Margins `128px` (or `128px 128px 160px` with a pinned footer at `top:976px;height:40px`); readable text ≥ `24px`; body `28–32px`; headings `72px` or `120px`.
-     - Bundled fonts only: `Inter`, `Geist`, `IBM Plex Sans`, `Geist Mono`, `IBM Plex Mono`, `Paper Mono`.
+     - Bundled fonts (`Inter`, `Geist`, `IBM Plex Sans`, `Geist Mono`, `IBM Plex Mono`, `Paper Mono`) plus any custom `.woff2`/`.woff`/`.ttf`/`.otf` fonts in `fonts/` (workspace-wide) or `decks/<slug>/fonts/` (deck-scoped). Call `fonts_list` to inspect or `font_import` to add local fonts.
      - Closed inline CSS subset (no `<style>`, classes, CSS variables, `margin`, or `z-index`). `display:flex` defaults to column; add `flex-direction:row` for rows.
 
 3. **Local Images, Videos, SVGs & Data Charts**

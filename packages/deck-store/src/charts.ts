@@ -11,7 +11,7 @@ import {
 } from "echarts";
 import { z } from "zod";
 import { StoreError } from "./errors";
-import { bundledFonts } from "./fonts";
+import { bundledFonts, type CustomFontEntry } from "./fonts";
 
 const label = z.string().min(1).max(80);
 const value = z.number().min(-1e12).max(1e12);
@@ -113,22 +113,34 @@ setPlatformAPI({
 });
 const registeredFonts = new Set<string>();
 
-function chartFont(doc: Pick<DeckDocument, "theme" | "faces">, fontId?: string): string {
+function chartFont(
+	doc: Pick<DeckDocument, "theme" | "faces">,
+	fontId?: string,
+	customFonts: readonly CustomFontEntry[] = [],
+): string {
 	const family = findFont(doc, fontId ?? doc.theme.fonts.body ?? "inter")?.family;
-	const fonts = bundledFonts().filter((font) => font.family === family);
+	const allFonts = [...bundledFonts(), ...customFonts];
+	const fonts = allFonts.filter((font) => font.family === family);
 	if (!family || fonts.length === 0)
-		throw new StoreError("VALIDATION", "Choose a bundled fontId available in this deck");
-	if (!registeredFonts.has(family)) {
-		for (const font of fonts)
-			if (!GlobalFonts.registerFromPath(font.file, family))
+		throw new StoreError("VALIDATION", "Choose a bundled or custom fontId available in this deck");
+	const cacheKey = `${family}::${fonts.length}`;
+	if (!registeredFonts.has(cacheKey)) {
+		for (const font of fonts) {
+			const bytes = Buffer.from(font.readBytesSync());
+			if (!GlobalFonts.register(bytes, family))
 				throw new StoreError("UNAVAILABLE", "Chart font could not be loaded");
-		registeredFonts.add(family);
+		}
+		registeredFonts.add(cacheKey);
 	}
 	return family;
 }
 
-function chartOptions(spec: ChartSpec, doc: Pick<DeckDocument, "theme" | "faces">): EChartsOption {
-	const fontFamily = chartFont(doc, spec.fontId);
+function chartOptions(
+	spec: ChartSpec,
+	doc: Pick<DeckDocument, "theme" | "faces">,
+	customFonts: readonly CustomFontEntry[] = [],
+): EChartsOption {
+	const fontFamily = chartFont(doc, spec.fontId, customFonts);
 	const foreground = spec.foreground ?? doc.theme.colors.foreground;
 	const textStyle = { color: foreground, fontFamily, fontSize: spec.fontSize };
 	const option: EChartsOption = {
@@ -277,12 +289,16 @@ function chartOptions(spec: ChartSpec, doc: Pick<DeckDocument, "theme" | "faces"
 	return option;
 }
 
-export async function renderChartPng(input: unknown, doc: Pick<DeckDocument, "theme" | "faces">) {
+export async function renderChartPng(
+	input: unknown,
+	doc: Pick<DeckDocument, "theme" | "faces">,
+	opts: { customFonts?: readonly CustomFontEntry[] } = {},
+) {
 	const parsed = chartSpec.safeParse(input);
 	if (!parsed.success)
 		throw new StoreError("VALIDATION", "Invalid chart data", { issues: parsed.error.issues });
 	const spec = parsed.data;
-	const options = chartOptions(spec, doc);
+	const options = chartOptions(spec, doc, opts.customFonts);
 	const canvas = createCanvas(spec.width, spec.height);
 	const chart = init(canvas as unknown as HTMLElement, null, {
 		renderer: "canvas",

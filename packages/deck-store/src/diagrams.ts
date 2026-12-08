@@ -8,33 +8,47 @@ import {
 	setDiagramTextMeasurer,
 } from "@slides/slide-renderer";
 import { createCanvas, GlobalFonts } from "@napi-rs/canvas";
-import { bundledFonts } from "./fonts";
+import { bundledFonts, type CustomFontEntry } from "./fonts";
 
 const MONO = '"IBM Plex Mono", monospace';
 let installed = false;
+const registeredCustomHashes = new Set<string>();
 
 /**
- * Lays diagrams out with the bundled fonts' real glyph widths, as the browser viewer does,
+ * Lays diagrams out with the bundled & custom fonts' real glyph widths, as the browser viewer does,
  * so a diagram drawn on the server (exports, renders) matches the one on screen. Falls back
  * to Pele's built-in width table when the fonts cannot be registered.
  */
-function installDiagramText(): void {
-	if (installed) return;
-	installed = true;
-	try {
-		for (const font of bundledFonts()) GlobalFonts.registerFromPath(font.file, font.family);
-		const ctx = createCanvas(1, 1).getContext("2d");
-		setDiagramTextMeasurer(
-			(fontFamily): DiagramTextMeasurer => ({
-				// Style bits: 1 bold, 2 italic, 4 monospace.
-				width(text, size, style) {
-					ctx.font = `${style & 2 ? "italic " : ""}${style & 1 ? 700 : 400} ${size}px ${style & 4 ? MONO : fontFamily}`;
-					return ctx.measureText(text).width;
-				},
-			}),
-		);
-	} catch {
-		// Keep the built-in width table.
+function installDiagramText(customFonts: readonly CustomFontEntry[] = []): void {
+	if (!installed) {
+		installed = true;
+		try {
+			for (const font of bundledFonts()) {
+				GlobalFonts.register(Buffer.from(font.readBytesSync()), font.family);
+			}
+			const ctx = createCanvas(1, 1).getContext("2d");
+			setDiagramTextMeasurer(
+				(fontFamily): DiagramTextMeasurer => ({
+					// Style bits: 1 bold, 2 italic, 4 monospace.
+					width(text, size, style) {
+						ctx.font = `${style & 2 ? "italic " : ""}${style & 1 ? 700 : 400} ${size}px ${style & 4 ? MONO : fontFamily}`;
+						return ctx.measureText(text).width;
+					},
+				}),
+			);
+		} catch {
+			// Keep the built-in width table.
+		}
+	}
+	for (const font of customFonts) {
+		const key = `${font.family}::${font.assetHash}`;
+		if (registeredCustomHashes.has(key)) continue;
+		try {
+			GlobalFonts.register(Buffer.from(font.readBytesSync()), font.family);
+			registeredCustomHashes.add(key);
+		} catch {
+			// Ignore fonts Skia cannot register
+		}
 	}
 }
 
@@ -42,8 +56,9 @@ function installDiagramText(): void {
 export async function preloadDeckRendering(
 	doc: Pick<DeckDocument, "slides">,
 	slideIds?: Iterable<string>,
+	customFonts: readonly CustomFontEntry[] = [],
 ): Promise<void> {
-	installDiagramText();
+	installDiagramText(customFonts);
 	await Promise.all([preloadDeckCodeSyntax(doc, slideIds), preloadDeckDiagrams(doc, slideIds)]);
 }
 

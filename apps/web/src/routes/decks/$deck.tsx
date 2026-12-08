@@ -48,6 +48,16 @@ export const Route = createFileRoute("/decks/$deck")({
 		]);
 		return { deck, comments: commentsRes.threads };
 	},
+	head: ({ loaderData }) => ({
+		links: loaderData
+			? [
+					{
+						rel: "stylesheet",
+						href: `/api/decks/${encodeURIComponent(loaderData.deck.slug)}/fonts/stylesheet.css`,
+					},
+				]
+			: [],
+	}),
 	component: DeckEditorRoute,
 });
 

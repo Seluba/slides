@@ -5,7 +5,7 @@ import {
 } from "@slides/slide-renderer";
 import { type CaptureResult, ChromiumRenderer } from "./chromium";
 import { preloadDeckRendering } from "./diagrams";
-import { embeddedFontFaceCss } from "./fonts";
+import { type CustomFontEntry, embeddedFontFaceCss } from "./fonts";
 import { storyboardCellWidth } from "./storyboard";
 
 export type AssetUrlResolver = (assetId: string) => string | null;
@@ -19,12 +19,13 @@ export async function captureSlide(
 		scale: number;
 		afterStep?: number;
 		animation?: { step: number; timesMs: number[] };
+		customFonts?: readonly CustomFontEntry[];
 		signal?: AbortSignal;
 	},
 ): Promise<CaptureResult> {
 	const [fontFaceCss] = await Promise.all([
-		embeddedFontFaceCss(),
-		preloadDeckRendering(input.doc, [input.slideId]),
+		embeddedFontFaceCss(input.customFonts),
+		preloadDeckRendering(input.doc, [input.slideId], input.customFonts),
 	]);
 	const html = renderStaticSlideDocument({
 		doc: input.doc,

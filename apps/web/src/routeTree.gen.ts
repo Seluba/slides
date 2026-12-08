@@ -12,10 +12,12 @@ import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as McpRouteImport } from './routes/mcp'
 import { Route as DecksDeckRouteImport } from './routes/decks/$deck'
+import { Route as ApiFontsSplatRouteImport } from './routes/api/fonts.$'
 import { Route as DecksDeckPresentRouteImport } from './routes/decks/$deck_.present'
 import { Route as ApiDecksDeckEventsRouteImport } from './routes/api/decks.$deck.events'
 import { Route as ApiDecksDeckExportRouteImport } from './routes/api/decks.$deck.export'
 import { Route as ApiDecksDeckAssetsSplatRouteImport } from './routes/api/decks.$deck.assets.$'
+import { Route as ApiDecksDeckFontsSplatRouteImport } from './routes/api/decks.$deck.fonts.$'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
@@ -30,6 +32,11 @@ const McpRoute = McpRouteImport.update({
 const DecksDeckRoute = DecksDeckRouteImport.update({
   id: '/decks/$deck',
   path: '/decks/$deck',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiFontsSplatRoute = ApiFontsSplatRouteImport.update({
+  id: '/api/fonts/$',
+  path: '/api/fonts/$',
   getParentRoute: () => rootRouteImport,
 } as any)
 const DecksDeckPresentRoute = DecksDeckPresentRouteImport.update({
@@ -52,34 +59,45 @@ const ApiDecksDeckAssetsSplatRoute = ApiDecksDeckAssetsSplatRouteImport.update({
   path: '/api/decks/$deck/assets/$',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiDecksDeckFontsSplatRoute = ApiDecksDeckFontsSplatRouteImport.update({
+  id: '/api/decks/$deck/fonts/$',
+  path: '/api/decks/$deck/fonts/$',
+  getParentRoute: () => rootRouteImport,
+} as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/mcp': typeof McpRoute
   '/decks/$deck': typeof DecksDeckRoute
+  '/api/fonts/$': typeof ApiFontsSplatRoute
   '/decks/$deck/present': typeof DecksDeckPresentRoute
   '/api/decks/$deck/events': typeof ApiDecksDeckEventsRoute
   '/api/decks/$deck/export': typeof ApiDecksDeckExportRoute
   '/api/decks/$deck/assets/$': typeof ApiDecksDeckAssetsSplatRoute
+  '/api/decks/$deck/fonts/$': typeof ApiDecksDeckFontsSplatRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/mcp': typeof McpRoute
   '/decks/$deck': typeof DecksDeckRoute
+  '/api/fonts/$': typeof ApiFontsSplatRoute
   '/decks/$deck/present': typeof DecksDeckPresentRoute
   '/api/decks/$deck/events': typeof ApiDecksDeckEventsRoute
   '/api/decks/$deck/export': typeof ApiDecksDeckExportRoute
   '/api/decks/$deck/assets/$': typeof ApiDecksDeckAssetsSplatRoute
+  '/api/decks/$deck/fonts/$': typeof ApiDecksDeckFontsSplatRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
   '/mcp': typeof McpRoute
   '/decks/$deck': typeof DecksDeckRoute
+  '/api/fonts/$': typeof ApiFontsSplatRoute
   '/decks/$deck_/present': typeof DecksDeckPresentRoute
   '/api/decks/$deck/events': typeof ApiDecksDeckEventsRoute
   '/api/decks/$deck/export': typeof ApiDecksDeckExportRoute
   '/api/decks/$deck/assets/$': typeof ApiDecksDeckAssetsSplatRoute
+  '/api/decks/$deck/fonts/$': typeof ApiDecksDeckFontsSplatRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -87,38 +105,46 @@ export interface FileRouteTypes {
     | '/'
     | '/mcp'
     | '/decks/$deck'
+    | '/api/fonts/$'
     | '/decks/$deck/present'
     | '/api/decks/$deck/events'
     | '/api/decks/$deck/export'
     | '/api/decks/$deck/assets/$'
+    | '/api/decks/$deck/fonts/$'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
     | '/mcp'
     | '/decks/$deck'
+    | '/api/fonts/$'
     | '/decks/$deck/present'
     | '/api/decks/$deck/events'
     | '/api/decks/$deck/export'
     | '/api/decks/$deck/assets/$'
+    | '/api/decks/$deck/fonts/$'
   id:
     | '__root__'
     | '/'
     | '/mcp'
     | '/decks/$deck'
+    | '/api/fonts/$'
     | '/decks/$deck_/present'
     | '/api/decks/$deck/events'
     | '/api/decks/$deck/export'
     | '/api/decks/$deck/assets/$'
+    | '/api/decks/$deck/fonts/$'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   McpRoute: typeof McpRoute
   DecksDeckRoute: typeof DecksDeckRoute
+  ApiFontsSplatRoute: typeof ApiFontsSplatRoute
   DecksDeckPresentRoute: typeof DecksDeckPresentRoute
   ApiDecksDeckEventsRoute: typeof ApiDecksDeckEventsRoute
   ApiDecksDeckExportRoute: typeof ApiDecksDeckExportRoute
   ApiDecksDeckAssetsSplatRoute: typeof ApiDecksDeckAssetsSplatRoute
+  ApiDecksDeckFontsSplatRoute: typeof ApiDecksDeckFontsSplatRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -142,6 +168,13 @@ declare module '@tanstack/react-router' {
       path: '/decks/$deck'
       fullPath: '/decks/$deck'
       preLoaderRoute: typeof DecksDeckRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/fonts/$': {
+      id: '/api/fonts/$'
+      path: '/api/fonts/$'
+      fullPath: '/api/fonts/$'
+      preLoaderRoute: typeof ApiFontsSplatRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/decks/$deck_/present': {
@@ -172,6 +205,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiDecksDeckAssetsSplatRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/decks/$deck/fonts/$': {
+      id: '/api/decks/$deck/fonts/$'
+      path: '/api/decks/$deck/fonts/$'
+      fullPath: '/api/decks/$deck/fonts/$'
+      preLoaderRoute: typeof ApiDecksDeckFontsSplatRouteImport
+      parentRoute: typeof rootRouteImport
+    }
   }
 }
 
@@ -179,10 +219,12 @@ const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   McpRoute: McpRoute,
   DecksDeckRoute: DecksDeckRoute,
+  ApiFontsSplatRoute: ApiFontsSplatRoute,
   DecksDeckPresentRoute: DecksDeckPresentRoute,
   ApiDecksDeckEventsRoute: ApiDecksDeckEventsRoute,
   ApiDecksDeckExportRoute: ApiDecksDeckExportRoute,
   ApiDecksDeckAssetsSplatRoute: ApiDecksDeckAssetsSplatRoute,
+  ApiDecksDeckFontsSplatRoute: ApiDecksDeckFontsSplatRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

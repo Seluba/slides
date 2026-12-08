@@ -32,11 +32,13 @@ async function main() {
 	);
 	await mkdir(outDir, { recursive: true });
 	const assetUrl = await store.embeddedAssetUrls(loaded.slug, Object.values(loaded.doc.slides));
+	const customFonts = store.listCustomFonts(loaded.slug);
 
 	try {
 		if (format === "html") {
 			const { html, slideCount } = await exportStandaloneHtml(loaded.doc, {
 				assetUrl,
+				customFonts,
 				includeSkipped,
 			});
 			const outPath = join(outDir, `${loaded.slug}.html`);
@@ -46,6 +48,7 @@ async function main() {
 			const renderer = getSharedRenderer();
 			const { pdf, pages } = await exportPdf(renderer, loaded.doc, {
 				assetUrl,
+				customFonts,
 				includeSkipped,
 			});
 			const outPath = join(outDir, `${loaded.slug}.pdf`);
@@ -59,7 +62,10 @@ async function main() {
 					`Slide ${n} not found (deck has ${loaded.doc.slideOrder.length} slides)`,
 				);
 			const renderer = getSharedRenderer();
-			const { png } = await exportSlidePng(renderer, loaded.doc, slideId, { assetUrl });
+			const { png } = await exportSlidePng(renderer, loaded.doc, slideId, {
+				assetUrl,
+				customFonts,
+			});
 			const outPath = join(
 				outDir,
 				`${String(n).padStart(2, "0")}-${slugify(loaded.doc.slides[slideId]!.title || "slide")}.png`,
@@ -68,7 +74,11 @@ async function main() {
 			console.log(`Exported slide ${n} to ${outPath}`);
 		} else if (format === "png-all") {
 			const renderer = getSharedRenderer();
-			const pngs = await exportAllPngs(renderer, loaded.doc, { assetUrl, includeSkipped });
+			const pngs = await exportAllPngs(renderer, loaded.doc, {
+				assetUrl,
+				customFonts,
+				includeSkipped,
+			});
 			for (const item of pngs) {
 				const outPath = join(
 					outDir,

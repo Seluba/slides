@@ -1,5 +1,4 @@
-import DOMPurify from "isomorphic-dompurify";
-import { optimize } from "svgo";
+import { optimize, type CustomPlugin } from "svgo";
 import { StoreError } from "./errors";
 
 const SVG_MAX_BYTES = 52 * 1024;
@@ -28,7 +27,64 @@ const FORBIDDEN_TAGS = new Set([
 	"canvas",
 	"feimage",
 ]);
+
+const ALLOWED_SVG_TAGS = new Set([
+	"svg",
+	"g",
+	"defs",
+	"symbol",
+	"title",
+	"desc",
+	"metadata",
+	"path",
+	"circle",
+	"ellipse",
+	"rect",
+	"line",
+	"polyline",
+	"polygon",
+	"lineargradient",
+	"radialgradient",
+	"stop",
+	"pattern",
+	"clippath",
+	"mask",
+	"marker",
+	"filter",
+	"feblend",
+	"fecolormatrix",
+	"fecomponenttransfer",
+	"fecomposite",
+	"feconvolvematrix",
+	"fediffuselighting",
+	"fedisplacementmap",
+	"fedistantlight",
+	"fedropshadow",
+	"feflood",
+	"fefunca",
+	"fefuncb",
+	"fefuncg",
+	"fefuncr",
+	"fegaussianblur",
+	"femerge",
+	"femergenode",
+	"femorphology",
+	"feoffset",
+	"fepointlight",
+	"fespecularlighting",
+	"fespotlight",
+	"fetile",
+	"feturbulence",
+	"switch",
+	"view",
+]);
+
 const FORBIDDEN_ATTR = /^(on|xlink:href$|href$|style$)/i;
+const ALLOWED_XMLNS_VALUES = new Set([
+	"http://www.w3.org/2000/svg",
+	"http://www.w3.org/1999/xlink",
+	"http://www.w3.org/XML/1998/namespace",
+]);
 
 export interface SanitizedSvg {
 	svg: string;
@@ -53,61 +109,114 @@ export function sanitizeSvg(input: string): SanitizedSvg {
 		throw new StoreError("VALIDATION", "Input must be a standalone <svg> document");
 	if (countNodes(input) > SVG_MAX_NODES)
 		throw new StoreError("LIMIT", "SVG exceeds 5,000 nodes");
-	for (const m of input.matchAll(/<\s*([a-zA-Z][\w:-]*)/g)) {
-		const tag = m[1]!.toLowerCase();
-		if (FORBIDDEN_TAGS.has(tag))
-			throw new StoreError("VALIDATION", `<${m[1]}> is not allowed in SVG assets`, {
-				tag: m[1],
-				suggestion:
-					tag === "text" || tag === "tspan"
-						? "put labels in typed text elements instead"
-						: undefined,
-			});
-	}
-	for (const m of input.matchAll(/\s([a-zA-Z_:][\w:.-]*)\s*=\s*"/g)) {
-		if (FORBIDDEN_ATTR.test(m[1]!))
-			throw new StoreError("VALIDATION", `attribute ${m[1]} is not allowed in SVG assets`);
-	}
-	if (
-		/url\(\s*["']?\s*(https?:|data:|\/\/)/i.test(input) ||
-		/(https?:)?\/\/[^"'\s)]+/i.test(input.replace(/xmlns(:\w+)?="[^"]*"/g, ""))
-	) {
-		throw new StoreError("VALIDATION", "external URLs are not allowed in SVG assets");
-	}
-	const purified = DOMPurify.sanitize(input, {
-		USE_PROFILES: { svg: true, svgFilters: true },
-		FORBID_TAGS: [...FORBIDDEN_TAGS],
-		FORBID_ATTR: ["style"],
-		ADD_TAGS: [],
-		RETURN_TRUSTED_TYPE: false,
-	}) as string;
-	if (countNodes(purified) !== countNodes(input)) {
-		throw new StoreError(
-			"VALIDATION",
-			"SVG contains elements the sanitizer would remove; fix the source instead",
-			{ removedNodes: countNodes(input) - countNodes(purified) },
-		);
-	}
-	const optimized = optimize(purified, {
-		multipass: false,
-		plugins: [
-			{
-				name: "preset-default",
-				params: {
-					overrides: {
-						cleanupIds: false,
-						convertShapeToPath: false,
-						mergePaths: false,
-						removeUnknownsAndDefaults: false,
-						removeUselessStrokeAndFill: false,
-						inlineStyles: false,
-						minifyStyles: false,
-						removeHiddenElems: false,
-					},
+
+	let astNodeCount = 0;
+	let sawRootSvg = false;
+	const validatePlugin: CustomPlugin = {
+		name: "slides-validate-svg",
+		fn: () => ({
+			element: {
+				enter(node, parentNode) {
+					astNodeCount++;
+					if (astNodeCount > SVG_MAX_NODES) {
+						throw new StoreError("LIMIT", "SVG exceeds 5,000 nodes");
+					}
+					const tag = node.name.toLowerCase();
+					if (parentNode.type === "root") {
+						if (tag !== "svg") {
+							throw new StoreError(
+								"VALIDATION",
+								"Input must be a standalone <svg> document",
+							);
+						}
+						sawRootSvg = true;
+					}
+					if (FORBIDDEN_TAGS.has(tag)) {
+						throw new StoreError(
+							"VALIDATION",
+							`<${node.name}> is not allowed in SVG assets`,
+							{
+								tag: node.name,
+								suggestion:
+									tag === "text" || tag === "tspan"
+										? "put labels in typed text elements instead"
+										: undefined,
+							},
+						);
+					}
+					if (!ALLOWED_SVG_TAGS.has(tag)) {
+						throw new StoreError(
+							"VALIDATION",
+							`SVG contains disallowed element <${node.name}>; fix the source instead`,
+							{ tag: node.name },
+						);
+					}
+					for (const [attr, value] of Object.entries(node.attributes)) {
+						const lower = attr.toLowerCase();
+						if (FORBIDDEN_ATTR.test(lower)) {
+							throw new StoreError(
+								"VALIDATION",
+								`attribute ${attr} is not allowed in SVG assets`,
+							);
+						}
+						if (lower === "xmlns" || lower.startsWith("xmlns:")) {
+							if (!ALLOWED_XMLNS_VALUES.has(value.trim())) {
+								throw new StoreError(
+									"VALIDATION",
+									`namespace ${value} is not allowed in SVG assets`,
+								);
+							}
+							continue;
+						}
+						if (
+							/^\s*(javascript|vbscript|data):/i.test(value) ||
+							/url\(\s*["']?\s*(https?:|data:|javascript:|\/\/)/i.test(value) ||
+							/(https?:)?\/\/[^\s"')]+/i.test(value)
+						) {
+							throw new StoreError(
+								"VALIDATION",
+								"external URLs are not allowed in SVG assets",
+							);
+						}
+					}
 				},
 			},
-		],
-	});
+		}),
+	};
+
+	let optimized: { data: string };
+	try {
+		optimized = optimize(input, {
+			multipass: false,
+			plugins: [
+				validatePlugin,
+				{
+					name: "preset-default",
+					params: {
+						overrides: {
+							cleanupIds: false,
+							convertShapeToPath: false,
+							mergePaths: false,
+							removeUnknownsAndDefaults: false,
+							removeUselessStrokeAndFill: false,
+							inlineStyles: false,
+							minifyStyles: false,
+							removeHiddenElems: false,
+						},
+					},
+				},
+			],
+		});
+	} catch (err) {
+		if (err instanceof StoreError) throw err;
+		throw new StoreError(
+			"VALIDATION",
+			`Invalid SVG XML: ${err instanceof Error ? err.message : String(err)}`,
+		);
+	}
+	if (!sawRootSvg) {
+		throw new StoreError("VALIDATION", "Input must be a standalone <svg> document");
+	}
 	const svg = optimized.data;
 	const vb = /viewBox="([^"]+)"/
 		.exec(svg)?.[1]
@@ -129,6 +238,6 @@ export function sanitizeSvg(input: string): SanitizedSvg {
 		viewBox,
 		nodes: countNodes(svg),
 		bytes: Buffer.byteLength(svg, "utf8"),
-		notes: svg.length < purified.length ? ["normalized by svgo"] : [],
+		notes: svg.length < input.length ? ["normalized by svgo"] : [],
 	};
 }

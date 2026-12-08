@@ -6,6 +6,8 @@
 	"scripts": {
 		"dev": "pnpm --filter @slides/web dev",
 		"build": "pnpm --filter @slides/web build",
+		"build:binary": "bun scripts/build-binary.ts",
+		"build:binaries": "bun scripts/build-binary.ts --target all",
 		"start": "pnpm --filter @slides/web start",
 		"mcp": "tsx packages/mcp-server/src/index.ts",
 		"export": "tsx packages/deck-store/src/cli-export.ts",

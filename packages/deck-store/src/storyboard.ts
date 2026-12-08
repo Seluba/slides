@@ -1,7 +1,7 @@
 import { createCanvas, loadImage } from "@napi-rs/canvas";
 import { SLIDE_HEIGHT, SLIDE_WIDTH } from "@slides/deck-model";
 import type { ClipAnimation } from "@slides/slide-renderer";
-import type { Page } from "playwright";
+import type { BrowserPage } from "./chromium";
 import { StoreError } from "./errors";
 
 export interface AnimationCapture {
@@ -19,7 +19,7 @@ export function storyboardCellWidth(sampleCount: number): number {
 	return sampleCount === 1 ? SLIDE_WIDTH : 480;
 }
 
-export async function screenshotSlide(page: Page): Promise<Uint8Array> {
+export async function screenshotSlide(page: BrowserPage): Promise<Uint8Array> {
 	const buf = await page.screenshot({
 		type: "png",
 		clip: { x: 0, y: 0, width: SLIDE_WIDTH, height: SLIDE_HEIGHT },
@@ -31,7 +31,7 @@ export async function screenshotSlide(page: Page): Promise<Uint8Array> {
  * Seeks the presenter's compiled WAAPI tracks and returns a labelled contact sheet PNG.
  */
 export async function captureStoryboard(
-	page: Page,
+	page: BrowserPage,
 	animation: AnimationCapture,
 	signal?: AbortSignal,
 ) {

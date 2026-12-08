@@ -19,6 +19,12 @@ import {
 	slideAssetRefs,
 } from "@slides/deck-model";
 import { StoreError } from "./errors";
+import {
+	type CustomFontEntry,
+	discoverCustomFonts,
+	fontFormatForExt,
+	mergeCustomFaces,
+} from "./fonts";
 import { atomicWriteFile, withDeckLock } from "./lock";
 import {
 	type CommentThread,
@@ -142,6 +148,105 @@ export class DeckStore {
 		return join(this.deckDir(slug), ".history");
 	}
 
+	fontsDir(): string {
+		return resolve(this.workspaceRoot, "fonts");
+	}
+
+	deckFontsDir(slug: string): string {
+		return join(this.deckDir(slug), "fonts");
+	}
+
+	listCustomFonts(slug?: string): CustomFontEntry[] {
+		return discoverCustomFonts(this.workspaceRoot, slug ? this.deckDir(slug) : undefined);
+	}
+
+	resolveCustomFontFile(
+		slug: string | undefined,
+		scope: "workspace" | "deck",
+		filename: string,
+	): CustomFontEntry | undefined {
+		const safeName = basename(filename);
+		if (safeName !== filename || safeName.startsWith(".")) return undefined;
+		return this.listCustomFonts(slug).find(
+			(f) => f.scope === scope && f.filename === safeName,
+		);
+	}
+
+	async importFont(input: {
+		path: string;
+		deck?: string;
+		name?: string;
+		family?: string;
+		fontId?: string;
+		weight?: string;
+		style?: "normal" | "italic";
+	}): Promise<CustomFontEntry> {
+		const sourcePath = resolve(this.workspaceRoot, input.path);
+		let bytes: Buffer;
+		try {
+			bytes = await readFile(sourcePath);
+		} catch (e) {
+			const code = (e as NodeJS.ErrnoException | undefined)?.code;
+			throw new StoreError(
+				code === "ENOENT" ? "NOT_FOUND" : "UNAVAILABLE",
+				`Could not read local font at "${input.path}"`,
+			);
+		}
+		const srcExt = extname(sourcePath).toLowerCase();
+		const targetBase = input.name
+			? input.name.includes(".")
+				? basename(input.name)
+				: `${basename(input.name)}${srcExt}`
+			: basename(sourcePath);
+		const fmt = fontFormatForExt(targetBase);
+		if (!fmt) {
+			throw new StoreError(
+				"VALIDATION",
+				`Unsupported font extension for "${targetBase}" (allowed: .woff2, .woff, .ttf, .otf)`,
+			);
+		}
+		const slug = input.deck ? await this.resolveDeckSlug(input.deck) : undefined;
+		const targetDir = slug ? this.deckFontsDir(slug) : this.fontsDir();
+		await mkdir(targetDir, { recursive: true });
+		const targetPath = resolve(targetDir, targetBase);
+		if (!targetPath.startsWith(targetDir + sep)) {
+			throw new StoreError("VALIDATION", `Invalid font filename "${targetBase}"`);
+		}
+		await atomicWriteFile(targetPath, bytes);
+
+		// If explicit metadata was provided, merge it into fonts.json
+		if (input.family || input.fontId || input.weight || input.style) {
+			const manifestPath = join(targetDir, "fonts.json");
+			let list: Array<Record<string, unknown>> = [];
+			try {
+				const raw = JSON.parse(await readFile(manifestPath, "utf8")) as unknown;
+				if (Array.isArray(raw)) list = raw as Array<Record<string, unknown>>;
+				else if (raw && typeof raw === "object" && Array.isArray((raw as { fonts?: unknown }).fonts))
+					list = (raw as { fonts: Array<Record<string, unknown>> }).fonts;
+			} catch {
+				// new manifest
+			}
+			const nextEntry: Record<string, unknown> = {
+				file: targetBase,
+				family: input.family ?? targetBase.slice(0, -extname(targetBase).length),
+			};
+			if (input.fontId) nextEntry.fontId = input.fontId;
+			if (input.weight) nextEntry.weight = input.weight;
+			if (input.style) nextEntry.style = input.style;
+			const idx = list.findIndex((e) => e.file === targetBase);
+			if (idx >= 0) list[idx] = nextEntry;
+			else list.push(nextEntry);
+			await atomicWriteFile(manifestPath, `${JSON.stringify(list, null, 2)}\n`, "utf8");
+		}
+
+		const scope: "workspace" | "deck" = slug ? "deck" : "workspace";
+		const found = this.resolveCustomFontFile(slug, scope, targetBase);
+		if (!found) {
+			throw new StoreError("UNAVAILABLE", `Imported font "${targetBase}" could not be loaded`);
+		}
+		return found;
+	}
+
 	/**
 	 * Resolves a deck UUID, folder slug, or `decks/<slug>` locator (with optional trailing `/`)
 	 * to its folder slug (BASE_LAYER §2).
@@ -263,6 +368,7 @@ export class DeckStore {
 			throw new StoreError("NOT_FOUND", `Deck "${slug}" not found at ${manifestPath}`);
 		}
 		const manifest = deckManifest.parse(JSON.parse(rawManifest));
+		const customFonts = this.listCustomFonts(slug);
 		const baseDoc: DeckDocument = {
 			schemaVersion: DECK_MODEL_SCHEMA_VERSION,
 			id: manifest.id,
@@ -270,7 +376,7 @@ export class DeckStore {
 			width: SLIDE_WIDTH,
 			height: SLIDE_HEIGHT,
 			theme: manifest.theme,
-			faces: manifest.faces,
+			faces: mergeCustomFaces(manifest.faces, customFonts),
 			thumbnailSlideId: manifest.thumbnailSlideId ?? null,
 			slideOrder: manifest.slides.map((s) => s.id),
 			slides: {},

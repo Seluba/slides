@@ -260,7 +260,7 @@ export const LIMITS = {
 	tableRows: 100,
 	tableColumns: 24,
 	tableCellsPerDeck: 4_000,
-	facesPerDeck: 4,
+	facesPerDeck: 32,
 	buildOrderMax: 50,
 	codeChars: 20_000,
 	diagramChars: 10_000,

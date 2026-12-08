@@ -3,7 +3,13 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { BOUNDS } from "@slides/deck-model";
 
+const EMBEDDED_GUIDE_KEY = Symbol.for("slides.embedded.guideCore.v1");
+
 function loadGuideCore(): string {
+	const embedded = (globalThis as Record<symbol, string | undefined>)[EMBEDDED_GUIDE_KEY];
+	if (typeof embedded === "string" && embedded.trim().length > 0) {
+		return embedded.replace(/^<!--[\s\S]*?-->\s*/, "").trim();
+	}
 	const candidates: string[] = [];
 	try {
 		candidates.push(fileURLToPath(new URL("../guide-core.md", import.meta.url)));
@@ -72,7 +78,7 @@ Pinned objects require position:absolute and left/top/width/height in px; right/
 A footer (page number, source or logo) is one pinned row of 24px text at left:128px;top:976px;width:1664px;height:40px, with section padding:128px 128px 160px. Other content ends at y≤920.
 The section accepts background, padding and layout styles; put font-family, font-size and color on text objects, not the section. Flow text height may be auto; pinned text needs a height large enough for its lines.
 Animate only when requested; then use slide_animate and read slides_reference("animation"). Note that only pinned (position:absolute) objects animate.`,
-	fonts: `Choose from the bundled fonts: inter (Inter), geist (Geist), ibm-plex-sans (IBM Plex Sans), geist-mono (Geist Mono), ibm-plex-mono (IBM Plex Mono), paper-mono (Paper Mono). Do not fetch external Google Fonts.
+	fonts: `Choose from the bundled fonts: inter (Inter), geist (Geist), ibm-plex-sans (IBM Plex Sans), geist-mono (Geist Mono), ibm-plex-mono (IBM Plex Mono), paper-mono (Paper Mono) — OR any custom fonts placed in \`fonts/\` (workspace-wide) or \`decks/<slug>/fonts/\` (deck-scoped) as .woff2, .woff, .ttf, or .otf files (call \`fonts_list\` to inspect available custom fonts, or \`font_import\` to add one). Do not fetch external Google Fonts.
 Choose one heading face and one body face (or one face with different weights), at most three overall. Use one scale of four or five sizes: 120 / 72 / 44 / 32 / 24px is a starting point. Body text is 28–32px, agenda points 40–48px, and small labels 24–28px. Never reduce below 24px to fit more copy.
 Use real typographic punctuation (curly quotes, en dashes for ranges, em dashes, × for dimensions, − for minus). For icons, use <x-icon name="..."> instead of text symbols or emoji.`,
 	styles: `Choose the palette once: one dark, one light, one or two accents, toned whites and blacks (#fbfbf8, #14213d) unless stark contrast is intended. Use themes_list / theme_get / theme_apply / theme_swap to inspect or switch themes.

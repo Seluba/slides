@@ -378,6 +378,17 @@ export function createSlidesMcpServer(input: string | SlidesMcpOptions) {
 				const totalSlides = loaded.doc.slideOrder.length;
 				const slice = loaded.doc.slideOrder.slice(cursor, cursor + limit);
 				const nextCursor = cursor + slice.length < totalSlides ? cursor + slice.length : null;
+				const customFonts = store.listCustomFonts(loaded.slug);
+				const customById = new Map<string, { fontId: string; family: string; scope: string }>();
+				for (const f of customFonts) {
+					if (!customById.has(f.fontId)) {
+						customById.set(f.fontId, {
+							fontId: f.fontId,
+							family: f.family,
+							scope: f.scope,
+						});
+					}
+				}
 				return okJson({
 					ok: true,
 					id: loaded.doc.id,
@@ -387,11 +398,19 @@ export function createSlidesMcpServer(input: string | SlidesMcpOptions) {
 					title: loaded.doc.title,
 					theme: loaded.doc.theme,
 					faces: loaded.doc.faces,
-					fonts: BUNDLED_FONTS.map((f) => ({
-						fontId: f.fontId,
-						family: f.family,
-						generic: f.generic,
-					})),
+					fonts: [
+						...BUNDLED_FONTS.map((f) => ({
+							fontId: f.fontId,
+							family: f.family,
+							generic: f.generic,
+							source: "bundled",
+						})),
+						...[...customById.values()].map((f) => ({
+							fontId: f.fontId,
+							family: f.family,
+							source: f.scope,
+						})),
+					],
 					iconSampleCount: SLIDE_ICONS.length,
 					sections: loaded.doc.sections,
 					thumbnailSlideId: loaded.doc.thumbnailSlideId ?? null,
@@ -1159,7 +1178,8 @@ export function createSlidesMcpServer(input: string | SlidesMcpOptions) {
 		async ({ deck, name, chart }) => {
 			try {
 				const loaded = await service.load(deck);
-				const rendered = await renderChartPng(chart, loaded.doc);
+				const customFonts = store.listCustomFonts(loaded.slug);
+				const rendered = await renderChartPng(chart, loaded.doc, { customFonts });
 				const filename = `${slugify(name)}.png`;
 				const assetId = await store.writeAsset(loaded.slug, filename, rendered.png);
 				return okJson({
@@ -1217,6 +1237,7 @@ export function createSlidesMcpServer(input: string | SlidesMcpOptions) {
 				const assetUrl = await store.embeddedAssetUrls(loaded.slug, targetSlides, {
 					strict: true,
 				});
+				const customFonts = store.listCustomFonts(loaded.slug);
 				const renderer = getSharedRenderer();
 				const captures = await Promise.all(
 					ids.map(async (id) => ({
@@ -1227,6 +1248,7 @@ export function createSlidesMcpServer(input: string | SlidesMcpOptions) {
 							assetUrl,
 							scale,
 							afterStep,
+							customFonts,
 						}),
 					})),
 				);
@@ -1306,6 +1328,7 @@ export function createSlidesMcpServer(input: string | SlidesMcpOptions) {
 				const assetUrl = await store.embeddedAssetUrls(loaded.slug, [slide], {
 					strict: true,
 				});
+				const customFonts = store.listCustomFonts(loaded.slug);
 				const renderer = getSharedRenderer();
 				const capture = await captureSlide(renderer, {
 					doc: loaded.doc,
@@ -1313,6 +1336,7 @@ export function createSlidesMcpServer(input: string | SlidesMcpOptions) {
 					assetUrl,
 					scale: 0.5,
 					animation: { step, timesMs: chosenTimes },
+					customFonts,
 				});
 				return {
 					content: [
@@ -1454,9 +1478,11 @@ export function createSlidesMcpServer(input: string | SlidesMcpOptions) {
 					loaded.slug,
 					Object.values(loaded.doc.slides),
 				);
+				const customFonts = store.listCustomFonts(loaded.slug);
 				if (format === "html") {
 					const { html, slideCount } = await exportStandaloneHtml(loaded.doc, {
 						assetUrl,
+						customFonts,
 						includeSkipped,
 					});
 					const filePath = join(targetDir, `${loaded.slug}.html`);
@@ -1467,6 +1493,7 @@ export function createSlidesMcpServer(input: string | SlidesMcpOptions) {
 				if (format === "pdf") {
 					const { pdf, pages } = await exportPdf(renderer, loaded.doc, {
 						assetUrl,
+						customFonts,
 						includeSkipped,
 					});
 					const filePath = join(targetDir, `${loaded.slug}.pdf`);
@@ -1480,6 +1507,7 @@ export function createSlidesMcpServer(input: string | SlidesMcpOptions) {
 					}
 					const { png } = await exportSlidePng(renderer, loaded.doc, targetSlideId, {
 						assetUrl,
+						customFonts,
 					});
 					const idx = loaded.doc.slideOrder.indexOf(targetSlideId) + 1;
 					const filePath = join(
@@ -1491,6 +1519,7 @@ export function createSlidesMcpServer(input: string | SlidesMcpOptions) {
 				}
 				const all = await exportAllPngs(renderer, loaded.doc, {
 					assetUrl,
+					customFonts,
 					includeSkipped,
 				});
 				const files: string[] = [];
@@ -1503,6 +1532,80 @@ export function createSlidesMcpServer(input: string | SlidesMcpOptions) {
 					files.push(filePath);
 				}
 				return okJson({ ok: true, format, files, count: files.length });
+			} catch (e) {
+				return handleError(e);
+			}
+		},
+	);
+
+	// 25. fonts_list
+	server.registerTool(
+		"fonts_list",
+		{
+			title: "List Available Fonts",
+			description:
+				"List all bundled fonts plus any custom fonts discovered in `fonts/` (workspace-wide) and optional `decks/<slug>/fonts/` (deck-scoped).",
+			inputSchema: {
+				deck: z.string().optional().describe("Optional deck slug or UUID to include deck-scoped fonts."),
+			},
+		},
+		async ({ deck }) => {
+			try {
+				const slug = deck ? await store.resolveDeckSlug(deck) : undefined;
+				const custom = store.listCustomFonts(slug);
+				return okJson({
+					ok: true,
+					bundled: BUNDLED_FONTS.map((f) => ({
+						fontId: f.fontId,
+						family: f.family,
+						generic: f.generic,
+					})),
+					custom: custom.map((f) => ({
+						fontId: f.fontId,
+						family: f.family,
+						weight: f.weight,
+						style: f.style,
+						format: f.format,
+						scope: f.scope,
+						filename: f.filename,
+					})),
+				});
+			} catch (e) {
+				return handleError(e);
+			}
+		},
+	);
+
+	// 26. font_import
+	server.registerTool(
+		"font_import",
+		{
+			title: "Import Local Custom Font",
+			description:
+				"Copy a local .woff2, .woff, .ttf, or .otf font file into `fonts/` (workspace-wide) or `decks/<slug>/fonts/` (when `deck` is given) so slides, themes, charts, diagrams, and exports can use it.",
+			inputSchema: {
+				path: z.string().min(1).describe("Local filesystem path to a .woff2, .woff, .ttf, or .otf font."),
+				deck: z.string().optional().describe("Optional deck slug/UUID to scope the font to one deck; omit for workspace-wide."),
+				name: z.string().max(120).optional().describe("Optional target filename."),
+				family: z.string().max(120).optional().describe("Optional explicit CSS font-family name."),
+				fontId: z.string().max(64).optional().describe("Optional explicit fontId."),
+				weight: z.string().max(32).optional().describe("Optional CSS font-weight (e.g. '400', '700', '100 900')."),
+				style: z.enum(["normal", "italic"]).optional(),
+			},
+		},
+		async (args) => {
+			try {
+				const imported = await store.importFont(args);
+				return okJson({
+					ok: true,
+					fontId: imported.fontId,
+					family: imported.family,
+					weight: imported.weight,
+					style: imported.style,
+					format: imported.format,
+					scope: imported.scope,
+					filename: imported.filename,
+				});
 			} catch (e) {
 				return handleError(e);
 			}

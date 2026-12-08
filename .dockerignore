@@ -1,0 +1,16 @@
+.git
+**/node_modules
+**/dist
+**/.output
+**/.output-binary
+**/.nitro
+**/.tanstack
+**/.vite
+.cache
+.view
+decks
+packages/cli/.generated
+*.log
+.DS_Store
+.env
+.env.local
