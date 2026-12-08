@@ -358,6 +358,8 @@ export function elementLabel(el: Element): string {
 			return "Table";
 		case "code":
 			return "Code";
+		case "diagram":
+			return "Diagram";
 	}
 }
 

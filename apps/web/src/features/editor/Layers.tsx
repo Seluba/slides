@@ -17,6 +17,7 @@ import {
 	Type,
 	Unlock,
 	Video,
+	Workflow,
 } from "lucide-react";
 import { useEditor, useEditorStore, useReadOnly } from "./core/EditorContext";
 import { elementLabel } from "./core/elements";
@@ -33,6 +34,7 @@ const KIND_ICONS: Record<Element["type"], typeof Type> = {
 	video: Video,
 	table: Table,
 	code: Code,
+	diagram: Workflow,
 };
 
 /** Reorder chevrons show on the selected row, and on a row while hovered or focused. */
