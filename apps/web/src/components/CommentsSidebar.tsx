@@ -27,6 +27,7 @@ export function CommentsSidebar({
 	onCopySlide,
 	onCopyAll,
 	onStartCommentMode,
+	className,
 }: {
 	doc: DeckDocument;
 	activeSlideId: string;
@@ -41,6 +42,8 @@ export function CommentsSidebar({
 	onCopySlide: () => Promise<void>;
 	onCopyAll: () => Promise<void>;
 	onStartCommentMode: () => void;
+	/** Replaces the root's layout classes (the editor embeds it in the inspector's Comments tab). */
+	className?: string;
 }) {
 	const [filter, setFilter] = useState<"slide" | "all">("slide");
 	const [showResolved, setShowResolved] = useState(false);
@@ -60,7 +63,9 @@ export function CommentsSidebar({
 	);
 
 	return (
-		<aside className="flex w-80 shrink-0 flex-col border-l border-border bg-background">
+		<aside
+			className={className ?? "flex w-80 shrink-0 flex-col border-l border-border bg-background"}
+		>
 			<div className="flex items-center justify-between gap-2 border-b border-border px-3 py-2">
 				<div className="inline-flex rounded-md bg-surface-2 p-0.5 text-xs">
 					<button

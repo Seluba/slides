@@ -8,6 +8,7 @@ import {
 	Sparkles,
 } from "lucide-react";
 import { useState } from "react";
+import { McpStatusButton, useWorkspaceStatus } from "~/components/WorkspaceStatus";
 import { useDeckClient } from "~/lib/deck-client";
 import { listDecks } from "~/server/fns/decks";
 
@@ -49,6 +50,7 @@ function DeckListPage() {
 	};
 
 	const decks = data?.decks ?? [];
+	const workspace = useWorkspaceStatus().data;
 
 	return (
 		<div className="min-h-dvh bg-canvas text-foreground">
@@ -61,10 +63,15 @@ function DeckListPage() {
 						<div>
 							<h1 className="text-sm font-semibold tracking-tight">Slides</h1>
 							<p className="font-mono text-[11px] text-muted-foreground">
-								Local HTML presentations · decks/
+								Saved as files in{" "}
+								<span title="Every edit is written here immediately">
+									{workspace?.decksDir ?? "decks/"}
+								</span>
 							</p>
 						</div>
 					</div>
+					<div className="flex items-center gap-2">
+					<McpStatusButton />
 					<button
 						type="button"
 						onClick={() => setCreating((v) => !v)}
@@ -72,6 +79,7 @@ function DeckListPage() {
 					>
 						<Plus className="size-3.5" /> New deck
 					</button>
+					</div>
 				</div>
 			</header>
 

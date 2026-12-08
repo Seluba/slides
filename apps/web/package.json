@@ -25,6 +25,12 @@
 		"@tanstack/react-router": "1.170.41",
 		"@tanstack/react-router-ssr-query": "1.167.3",
 		"@tanstack/react-start": "1.168.60",
+		"@tiptap/core": "3.31.4",
+		"@tiptap/pm": "3.31.4",
+		"@tiptap/react": "3.31.4",
+		"@tiptap/starter-kit": "3.31.4",
+		"class-variance-authority": "0.7.1",
+		"clsx": "2.1.1",
 		"echarts": "6.0.0",
 		"isomorphic-dompurify": "4.5.0",
 		"lucide-react": "catalog:",
@@ -33,7 +39,9 @@
 		"radix-ui": "1.7.0",
 		"react": "catalog:",
 		"react-dom": "catalog:",
+		"react-moveable": "0.56.0",
 		"svgo": "4.1.0",
+		"tailwind-merge": "3.7.0",
 		"zod": "catalog:"
 	},
 	"devDependencies": {

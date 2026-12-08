@@ -6,6 +6,7 @@ import "@fontsource/ibm-plex-mono/400.css";
 import "@fontsource/ibm-plex-mono/500.css";
 import "@fontsource/ibm-plex-mono/600.css";
 import "@fontsource/ibm-plex-mono/700.css";
+import { SlideStyles } from "@slides/slide-renderer";
 import type { QueryClient } from "@tanstack/react-query";
 import {
 	ErrorComponent,
@@ -53,6 +54,8 @@ function RootDocument({ children }: { children: ReactNode }) {
 		<html lang="en" data-theme="light" suppressHydrationWarning>
 			<head>
 				<HeadContent />
+				{/* Sizes every .slider-slide to 1920×1080; without it slides collapse to their padding box. */}
+				<SlideStyles />
 			</head>
 			<body className="min-h-dvh bg-background font-sans text-foreground antialiased">
 				{children}
